@@ -1,3 +1,14 @@
+## 5.10.3 更新说明（2026-12-02）
+
+### 成本优化与文档完善
+
+- **CloudFront 分发限定为 `PriceClass_100`**（`lib/cloudfront-mode.sh`、`test/test_modes_render.sh`、`docs/technical-reference.md`）：
+  - 新增 `CLOUDFRONT_PRICE_CLASS="PriceClass_100"`，将模式 2 / 模式 3 的 CloudFront 边缘节点限定在北美、欧洲与以色列，把 `Data Transfer Out to Origin`（回源上行流量）单价降至最低档 `\$0.02/GB`（原 `PriceClass_All` 在新加坡/东京等区域为 `\$0.06/GB`）。
+- **明确 CloudFront 回源上行计费提示**（`README.md`）：
+  - 在模式说明中补充 `PriceClass_100` 范围以及回源上行流量（`Data Transfer Out to Origin`）不在 1 TB 免费额度内、从第 1 字节起计费的提示。
+
+---
+
 ## 5.10.2 更新说明（2026-11-28）
 
 ### 规则优化

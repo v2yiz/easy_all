@@ -64,7 +64,7 @@
 
 - **DNS**：Cloudflare 只作权威 DNS，全部记录灰云（DNS only）——源站 `A → VPS`，节点 `CNAME → 分发域名`。订阅域名固定复用节点域名，因此只有一条 CNAME。
 - **证书**：两套独立证书——viewer 侧 AWS ACM（固定 `us-east-1`，SAN 为节点域名；订阅同域，去重后只有一项）；源站侧 Let's Encrypt（只覆盖源站域名，经 Cloudflare DNS-01 签发与续期，公网仅使用业务端口 `443`）。旧装若已配置独立订阅域名，仍保留原 CNAME 与两项 SAN。
-- **分发策略**：缓存策略 `CachingDisabled`（`4135ea2d-6df8-44a3-9df3-4b5a84be39ad`）、源站请求策略 `AllViewerExceptHostHeader`（`b689b0a8-53d0-40ab-baf2-68738e2966ac`，转发全部 query / User-Agent / Content-Type 与 WebSocket 升级所需头）、7 种方法、HTTP/2、`TLSv1.2_2021`、`sni-only`、viewer/origin 均 `https-only`、源站 TLS 1.2；`GrpcConfig` 关闭，不启用 WAF、访问日志、Origin Shield 或 Route 53。回源超时固定 `OriginReadTimeout=120`（官方上限，范围 1–120）、`OriginKeepaliveTimeout=120`（官方范围 1–300 之内）：两者同时约束「转发后等响应」与「两个响应包之间的间隔」，因此也是 WebSocket 空闲静默的容忍度。
+- **分发策略**：缓存策略 `CachingDisabled`（`4135ea2d-6df8-44a3-9df3-4b5a84be39ad`）、源站请求策略 `AllViewerExceptHostHeader`（`b689b0a8-53d0-40ab-baf2-68738e2966ac`，转发全部 query / User-Agent / Content-Type 与 WebSocket 升级所需头）、`PriceClass_100`（仅北美、欧洲与以色列边缘节点，降低回源上行单价至 `$0.02/GB`）、7 种方法、HTTP/2、`TLSv1.2_2021`、`sni-only`、viewer/origin 均 `https-only`、源站 TLS 1.2；`GrpcConfig` 关闭，不启用 WAF、访问日志、Origin Shield 或 Route 53。回源超时固定 `OriginReadTimeout=120`（官方上限，范围 1–120）、`OriginKeepaliveTimeout=120`（官方范围 1–300 之内）：两者同时约束「转发后等响应」与「两个响应包之间的间隔」，因此也是 WebSocket 空闲静默的容忍度。
 - **Host 处理**：分发不转发 viewer Host，因此 AWS 回源 SNI/Host 就是源站域名（匹配 Let's Encrypt SAN）；Caddy 不再改写 Host，直接把 WebSocket 请求转给 `127.0.0.1:10086`。
 - **反指纹与探活**：站点剥离 `Server` 响应头（`header -Server`），仅开放精确代理路径与 `/subscribe`、`/sub`；本机与边缘探活均使用 `/subscribe?token=invalid → 403`。
 - **订阅**：本机节点只有一个 CDN 节点（默认名 `🇺🇸AWS`，安装时可改），没有聚合优选 IP 列表、测速组或自动兜底节点；连接地址可用订阅配置的 `cdnEdgeAddress` 换成 CDN 优选域名（如 `m3q8a1w7zr.cloudfront.182682.xyz`），TLS SNI 与 WebSocket `Host` 仍是节点域名。

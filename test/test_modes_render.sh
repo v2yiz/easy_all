@@ -133,6 +133,8 @@ assert_equal "模式 2 回源响应超时对齐官方上限" "120" \
     "$(jq -r '.Origins.Items[0].CustomOriginConfig.OriginReadTimeout' "${out}/distribution.json")"
 assert_equal "模式 2 回源保活超时" "120" \
     "$(jq -r '.Origins.Items[0].CustomOriginConfig.OriginKeepaliveTimeout' "${out}/distribution.json")"
+assert_equal "模式 2 PriceClass 限定为 PriceClass_100" "PriceClass_100" \
+    "$(jq -r '.PriceClass' "${out}/distribution.json")"
 [[ ! -s "${out}/groups.yaml" ]] || fail "模式 2 不应生成额外代理组"
 assert_equal "模式 2 PROXY 成员只有 CDN 节点" $'        - "🇺🇸CF"' "$(<"${out}/names.yaml")"
 
@@ -313,6 +315,8 @@ if grep -Eq '/easy_all-health|easy_all ok' <<<"${camo_block}"; then
 fi
 assert_equal "模式 3 CloudFront 回源 HTTPS 端口为 443" "443" \
     "$(jq -r '.Origins.Items[0].CustomOriginConfig.HTTPSPort' "${out}/distribution.json")"
+assert_equal "模式 3 PriceClass 限定为 PriceClass_100" "PriceClass_100" \
+    "$(jq -r '.PriceClass' "${out}/distribution.json")"
 assert_contains "模式 3 节点是 Reality" "${out}/links.txt" 'security=reality'
 assert_contains "模式 3 节点含 VLESS ws" "${out}/links.txt" 'type=ws'
 assert_not_contains "模式 3 节点不是 AnyTLS" "${out}/links.txt" 'anytls://'

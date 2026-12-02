@@ -28,6 +28,7 @@ readonly CLOUDFRONT_CONNECTION_ATTEMPTS="2"
 readonly CLOUDFRONT_CONNECTION_TIMEOUT="5"
 readonly CLOUDFRONT_ORIGIN_READ_TIMEOUT="120"
 readonly CLOUDFRONT_ORIGIN_KEEPALIVE_TIMEOUT="120"
+readonly CLOUDFRONT_PRICE_CLASS="PriceClass_100"
 readonly CLOUDFRONT_DEPLOY_WAIT_ATTEMPTS="60"
 readonly CLOUDFRONT_DEPLOY_WAIT_SECONDS="10"
 # 删除分发后 ACM 的 InUseBy 需要时间收敛：有界重试 describe，耗尽后按既有归属口径保留。
@@ -607,6 +608,7 @@ build_distribution_config() {
         --argjson connection_timeout "${CLOUDFRONT_CONNECTION_TIMEOUT}" \
         --argjson origin_read_timeout "${CLOUDFRONT_ORIGIN_READ_TIMEOUT}" \
         --argjson origin_keepalive_timeout "${CLOUDFRONT_ORIGIN_KEEPALIVE_TIMEOUT}" \
+        --arg price_class "${CLOUDFRONT_PRICE_CLASS}" \
         --arg certificate "${AWS_ACM_CERTIFICATE_ARN}" '
         {
           CallerReference:$caller,
@@ -636,7 +638,7 @@ build_distribution_config() {
           },
           CacheBehaviors:{Quantity:0},CustomErrorResponses:{Quantity:0},
           Comment:$comment,Logging:{Enabled:false,IncludeCookies:false,Bucket:"",Prefix:""},
-          PriceClass:"PriceClass_All",Enabled:true,
+          PriceClass:$price_class,Enabled:true,
           ViewerCertificate:{CloudFrontDefaultCertificate:false,ACMCertificateArn:$certificate,
             SSLSupportMethod:"sni-only",MinimumProtocolVersion:"TLSv1.2_2021"},
           Restrictions:{GeoRestriction:{RestrictionType:"none",Quantity:0}},

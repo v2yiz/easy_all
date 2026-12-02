@@ -1,6 +1,6 @@
 # easy_all
 
-当前版本：[5.10.2](CHANGELOG.md#5102-更新说明2026-11-28)
+当前版本：[5.10.3](CHANGELOG.md#5103-更新说明2026-12-02)
 
 `easy_all` 是专为全新 **Debian 12/13 及 Ubuntu 22.04/24.04/26.04 LTS**（amd64 / arm64）设计的单节点代理一键安装工具。通过交互引导一键部署节点核心（sing-box / Xray）、Caddy 订阅分发、UFW 防火墙、Fail2ban 与 Skyline Speeder TCP 加速（基于 Zabbly 6.12+ LTS 内核）。
 
@@ -75,7 +75,7 @@ $\textcolor{red}{\textbf{线路好+无可用信用卡，选模式 5(纯Xray)}}$<
 > [!WARNING]
 > **Cloudflare 提供免费套餐，但官方规则限制通过 CDN 代理翻墙流量，模式 1、4、5 存在潜在封禁风险，请自行评估使用。**
 >
-> **模式 2 与 3 使用 CloudFront。注册 AWS 账号时需要绑定信用卡，使用 CloudFront 流量超过 1 TB 会产生费用。**
+> **模式 2 与 3 使用 CloudFront。注册 AWS 账号时需要绑定信用卡；分发已限定 `PriceClass_100`（仅北美、欧洲与以色列边缘节点），超出每月 1 TB 出站免费额度或产生回源上行流量（`Data Transfer Out to Origin`，约 `$0.02/GB`）均会产生费用。**
 >
 > **Cloudflare注册简单，CloudFront更稳定，晚高峰效果好。**
 
