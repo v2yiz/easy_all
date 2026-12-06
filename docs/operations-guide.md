@@ -63,7 +63,7 @@ sudo easy_all apply-cloud
 | `sudo easy_all show` | 输出各节点详细参数、VLESS 分享链接与客户端配置片段 |
 | `sudo easy_all apply` | **纯本机重建**：刷新服务配置与订阅产物（不请求云端 API） |
 | `sudo easy_all apply-cloud` | **同步云端资源**：收敛 DNS 解析、证书、CloudFront 分发、Origin Rule 或 Transform Rule |
-| `sudo easy_all edit-sub` | 交互式管理用户 Token 与外部聚合节点（可修改/删除 `cdnEdgeAddress` 优选地址） |
+| `sudo easy_all edit-sub` | 交互式修改本机节点名、用户 Token、外部聚合节点，以及 `cdnGroupName`（模式 1/4/5）或 `cdnEdgeAddress`（模式 2/3） |
 | `sudo easy_all renew-cert` | 重新签发或轮换 TLS 证书（模式 1 轮换 Origin CA；其余模式走 Certbot） |
 | `sudo easy_all hellogfw` | （仅模式 3/4/5）分析直连 TCP 443 主动探测日志线索；`hellogfw -h` 免 root |
 | `sudo easy_all cdn-traffic-sync` | （仅模式 2/3）手动采样 CDN 流量并同步落实熔断状态 |
@@ -103,7 +103,7 @@ sudo easy_all apply-cloud
 - **重启服务**：核心可用 `sudo systemctl restart easy_all-singbox`（模式 1/5 为 `sudo systemctl restart easy_all-xray`）；Caddy 请统一通过 `sudo easy_all apply` 重载以保证配置校验完整。
 
 ### 4.2 节点域名与凭据变更
-- **域名与节点名变更**：节点域名与节点名均与状态深度绑定，改名须执行 `sudo easy_all uninstall` 后重新安装并更新客户端订阅；若仅修改 CDN 优选连接地址，直接通过 `sudo easy_all edit-sub` 修改即可，无需重装。
+- **域名变更与原地改节点名**：节点域名与证书/云端资源绑定，改域名须执行 `sudo easy_all uninstall` 后重新安装；**本机节点名**（`DIRECT_NODE_NAME` / `CF_NODE_PREFIX`）、Cloudflare 均载组名（`cdnGroupName`，模式 1/4/5）以及 CloudFront 优选连接地址（`cdnEdgeAddress`，模式 2/3）均可直接通过 `sudo easy_all edit-sub` 原地修改并即时重发订阅，无需重装。
 - **凭据轮换**：VLESS UUID、VLESS 路径与 Reality 密钥对（`REALITY_PRIVATE_KEY`/`REALITY_PUBLIC_KEY`/`REALITY_SHORT_ID`）在安装时生成落盘，重装将生成全新凭据；用户 Token 可通过 `sudo easy_all edit-sub` 随时增删，被删 Token 即刻失效。
 
 ### 4.3 证书轮换（`renew-cert`）
@@ -122,8 +122,10 @@ sudo easy_all renew-cert
 ```bash
 sudo easy_all edit-sub
 ```
+- **交互式修改本机节点名**：进入 `edit-sub` 时可先修改本机直连节点名与 CDN 节点名（回车保持不变），修改后会统一校验重名与保留字并持久化到 `state.env`。
 - **配置结构**：接收包含 `allowedTokens`（用户 Token 字典）与 `nodes`（外部聚合节点数组）的 JSON 配置，省略项即被移除。
-- **CDN 优选地址配置**（模式 1–5）：顶层添加可选字段 `"cdnEdgeAddress": "优选域名"`（如 `"cdnEdgeAddress": "m3q8a1w7zr.cloudfront.182682.xyz"`），保存后订阅产物即刻更新生效，无需 `apply-cloud`。删除该字段则恢复为默认连接节点域名。
+- **Cloudflare 均载组名（仅模式 1/4/5）**：模式 1/4/5 内置 6 个固定大厂 Cloudflare 边缘域名并聚合为隐藏均载组，顶层可添加可选字段 `"cdnGroupName": "自定义组名"` 覆盖默认组名（默认同 `CF_NODE_PREFIX`）；配置中出现 `cdnEdgeAddress` 会被拒绝并提示删除（该字段只服务模式 2/3）。
+- **CloudFront 优选地址配置（仅模式 2/3）**：顶层可添加可选字段 `"cdnEdgeAddress": "优选域名"`（如 `"cdnEdgeAddress": "m3q8a1w7zr.cloudfront.182682.xyz"`），保存后订阅产物即刻更新生效，无需 `apply-cloud`。删除该字段则恢复为默认连接节点域名。
 - **路径与鉴权**：Caddy 仅精准匹配 `/subscribe` 与 `/sub`，其余路径一律 `404`；带非法或重复 Token 的请求均返回 `403`。
 - **熔断时修复**：若在流量熔断期间执行 `edit-sub`，脚本将自动在保持 CDN 阻断的状态下更新订阅，保障服务安全。
 
@@ -235,7 +237,7 @@ easy_all hellogfw --help
 | **模式 3/4/5 Reality 直连失败或静默回落到伪装站** | 服务端开启了 `max_time_difference: 2m` 抗重放校验，客户端与服务端时钟偏差超过 2 分钟会静默回落伪装站。在 VPS 上运行 `timedatectl status` 核对 `System clock synchronized: yes`（必要时 `sudo timedatectl set-ntp true && sudo systemctl enable --now systemd-timesyncd`），并确认客户端设备已开启自动网络校时；`sudo easy_all status` 在 NTP 未同步时也会给出警告。 |
 | **客户端提示证书错误** | 区分证书链路：直连 Reality 与源站为 Let's Encrypt（模式 4/5 拆分为独立直连与橙云两张证书），CloudFront CDN 节点为 AWS ACM，Cloudflare 橙云为 CF 边缘证书。勿在客户端开启“跳过证书验证”。 |
 | **订阅下载返回 403 / 404** | 403 为 Token 错误或 URL 携带重复参数；404 为路径错误（仅支持 `/subscribe` 与 `/sub`）。运行 `sudo easy_all subscription` 获取最新链接。 |
-| **订阅可下载但节点无法连接** | 1. 确认客户端内核支持 VLESS Reality（模式 3/4/5）/ VLESS WebSocket（CloudFront 模式 2/3）/ VLESS HTTPUpgrade（Cloudflare 模式 4）/ VLESS XHTTP（模式 1/5）；<br>2. 检查云安全组业务端口是否放通（模式 2/3/4/5 公网放通 `443`；模式 1 的 `443` 与模式 4 的 `8443` 仅对 Cloudflare 回源段放通；旧版模式 3 未执行 `apply-cloud` 迁移前仍需放通 `8443`）；<br>3. 模式 3/4/5 直连异常时用 `timedatectl` 与客户端自动校时核对 2 分钟时间窗；<br>4. 模式 1/5 的橙云节点异常时确认 Cloudflare 已开启 `Network -> gRPC`、`Full (strict)` 生效（模式 5 另需 `sudo easy_all status` 核对 Transform Rule ID）；<br>5. 若启用了 CDN 优选地址，运行 `edit-sub` 临时移除 `cdnEdgeAddress` 排除第三方域名故障。 |
+| **订阅可下载但节点无法连接** | 1. 确认客户端内核支持 VLESS Reality（模式 3/4/5）/ VLESS WebSocket（CloudFront 模式 2/3）/ VLESS HTTPUpgrade（Cloudflare 模式 4）/ VLESS XHTTP（模式 1/5）；<br>2. 检查云安全组业务端口是否放通（模式 2/3/4/5 公网放通 `443`；模式 1 的 `443` 与模式 4 的 `8443` 仅对 Cloudflare 回源段放通；旧版模式 3 未执行 `apply-cloud` 迁移前仍需放通 `8443`）；<br>3. 模式 3/4/5 直连异常时用 `timedatectl` 与客户端自动校时核对 2 分钟时间窗；<br>4. 模式 1/5 的橙云节点异常时确认 Cloudflare 已开启 `Network -> gRPC`、`Full (strict)` 生效（模式 5 另需 `sudo easy_all status` 核对 Transform Rule ID）；<br>5. 模式 2/3 若启用了 CDN 优选地址（`cdnEdgeAddress`），运行 `edit-sub` 临时移除该字段排除第三方域名故障；模式 1/4/5 用 6 个固定大厂域，可先在 `PROXY` 里切到均载组之外的单节点定位。 |
 | **提示状态 schema 不受支持** | 当前系统为旧版 4.x 安装，先使用旧版 `sudo easy_all uninstall` 彻底卸载后再安装新版。 |
 
 ---

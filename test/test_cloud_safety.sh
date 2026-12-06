@@ -1469,7 +1469,7 @@ assert_equal "模式 4 第 2 条是直连域名" "直连节点域名（灰云 A 
 assert_equal "模式 4 域名先问完，第 3 条才是 CDN 节点域名" \
     "CDN 节点域名（橙云代理，同时提供 HTTPUpgrade 节点与订阅）" \
     "$(printf '%s\n' "${reality_cf_order}" | sed -n 3p)"
-assert_equal "模式 4 两个节点名相邻（直连后紧接 CDN）" "CDN 节点名（完整单节点名）" \
+assert_equal "模式 4 两个节点名相邻（直连后紧接 CDN）" "CDN 节点名（兼默认均载组名）" \
     "$(printf '%s\n' "${reality_cf_order}" | sed -n 5p)"
 assert_equal "模式 4 提示总数固定" "9" \
     "$(printf '%s\n' "${reality_cf_order}" | grep -c .)"
@@ -1498,12 +1498,12 @@ apply_prefix_case() { # $1=初始订阅配置 $2=暂存前缀 $3=PROTOCOL -> 最
 assert_contains "前缀写入 reality-cloudfront 配置" \
     "$(apply_prefix_case '{"allowedTokens":{"owner":"t"},"nodes":[]}' k7m2qp4x9d reality-cloudfront)" \
     '"cdnEdgeAddress":"k7m2qp4x9d.cloudfront.182682.xyz"'
-assert_contains "前缀写入 reality-cloudflare 配置（橙云后缀）" \
-    "$(apply_prefix_case '{"allowedTokens":{"owner":"t"},"nodes":[]}' k7m2qp4x9d reality-cloudflare)" \
-    '"cdnEdgeAddress":"k7m2qp4x9d.cloudflare.182682.xyz"'
-assert_contains "前缀覆盖安装生成的旧前缀" \
-    "$(apply_prefix_case '{"allowedTokens":{"owner":"t"},"nodes":[],"cdnEdgeAddress":"aa11bb22cc.cloudflare.182682.xyz"}' k7m2qp4x9d reality-cloudflare)" \
-    '"cdnEdgeAddress":"k7m2qp4x9d.cloudflare.182682.xyz"'
+assert_equal "Cloudflare 模式已改用固定大厂边缘池，apply_cdn_edge_prefix 为空操作" \
+    '{"allowedTokens":{"owner":"t"},"nodes":[]}' \
+    "$(apply_prefix_case '{"allowedTokens":{"owner":"t"},"nodes":[]}' k7m2qp4x9d reality-cloudflare)"
+assert_contains "前缀覆盖安装生成的旧前缀（CloudFront 模式）" \
+    "$(apply_prefix_case '{"allowedTokens":{"owner":"t"},"nodes":[],"cdnEdgeAddress":"aa11bb22cc.cloudfront.182682.xyz"}' k7m2qp4x9d reality-cloudfront)" \
+    '"cdnEdgeAddress":"k7m2qp4x9d.cloudfront.182682.xyz"'
 assert_contains "无条件覆盖粘贴 JSON 里的优选地址" \
     "$(apply_prefix_case '{"allowedTokens":{"owner":"t"},"nodes":[],"cdnEdgeAddress":"edge.example.com"}' k7m2qp4x9d cloudfront)" \
     '"cdnEdgeAddress":"k7m2qp4x9d.cloudfront.182682.xyz"'
@@ -2901,7 +2901,7 @@ edge_case() { # $1=订阅配置 $2=INSTALL_RESUME $3=被测函数 $4=函数参�
     EDGE_CONFIG="${config}" EDGE_RESUME="${resume}" EDGE_FN="${fn}" \
     EDGE_FN_ARG="${fn_arg}" EDGE_PROTOCOL="${protocol}" \
         bash -c '
-            source "$1/profiles/reality-cloudflare.sh"
+            source "$1/profiles/reality-cloudfront.sh"
             CF_ZONE=example.com
             DIRECT_DOMAIN=direct.example.com
             DIRECT_NODE_NAME="US-direct"
@@ -3056,8 +3056,8 @@ assert_equal "reality-cloudfront 串联后的优选地址形状：<${edge_chain_
 assert_contains "reality-cloudfront 串联把地址写进订阅配置" \
     "$(sed -n 's/^CONFIG=//p' <<<"${edge_chain}")" "\"cdnEdgeAddress\":\"${edge_chain_addr}\""
 
-# 9d-3. 串联：模式 4 按 cloudflare 后缀落盘（与模式 1 同形）。
-edge_cf_chain_case() { # $1=订阅配置 -> stdout: CONFIG=<写后配置> / EDGE=<校验后 cdnEdgeAddress>
+# 9d-3. 串联：模式 4（Cloudflare 固定大厂边缘池）跳过优选前缀收集，并拒绝 cdnEdgeAddress。
+edge_cf_chain_case() { # $1=订阅配置 -> REJECT=<0|1> / EDGE=<派生值> / CONFIG=<规范化结果> / REASON=<拒绝原因>
     local dir
     dir=$(mktemp -d "${TMP_DIR}/edge-cf-chain.XXXXXX")
     mkdir -p "${dir}/state/certs" "${dir}/runtime"
@@ -3069,22 +3069,29 @@ edge_cf_chain_case() { # $1=订阅配置 -> stdout: CONFIG=<写后配置> / EDGE
             source "$1/profiles/reality-cloudflare.sh"
             SUBSCRIPTION_CONFIG=$2
             cdn_edge_interactive() { return 0; }
-            read_bilingual() { printf -v "$2" "%s" ""; }
+            read_bilingual() { printf "UNEXPECTED_PROMPT\n" >&2; printf -v "$2" "%s" ""; }
             collect_cdn_edge_address
             apply_cdn_edge_prefix
-            normalized=$(normalize_subscription_config "${SUBSCRIPTION_CONFIG}" "[]")
-            printf "CONFIG=%s\nEDGE=%s\n" "${SUBSCRIPTION_CONFIG}" \
-                "$(jq -r .cdnEdgeAddress <<<"${normalized}")"
+            if normalized=$(normalize_subscription_config "${SUBSCRIPTION_CONFIG}" "[]" 2>&1); then
+                printf "REJECT=0\nEDGE=%s\nCONFIG=%s\n" \
+                    "$(jq -r ".cdnEdgeAddress // empty" <<<"${normalized}")" "${normalized}"
+            else
+                printf "REJECT=1\nREASON=%s\n" "${normalized}"
+            fi
         ' _ "${ROOT_DIR}" "$1" 2>&1
 }
-edge_cf_chain=$(edge_cf_chain_case "${edge_chain_cfg}") \
-    || fail "reality-cloudflare 串联收集/写入/校验失败：${edge_cf_chain}"
-edge_cf_chain_addr=$(sed -n 's/^EDGE=//p' <<<"${edge_cf_chain}")
-edge_cf_chain_shape=no
-[[ "${edge_cf_chain_addr}" =~ ^[a-z][a-z0-9]{9}\.cloudflare\.182682\.xyz$ ]] && edge_cf_chain_shape=yes
-assert_equal "reality-cloudflare 串联后的优选地址形状：<${edge_cf_chain_addr}>" "yes" "${edge_cf_chain_shape}"
-assert_contains "reality-cloudflare 串联把地址写进订阅配置" \
-    "$(sed -n 's/^CONFIG=//p' <<<"${edge_cf_chain}")" "\"cdnEdgeAddress\":\"${edge_cf_chain_addr}\""
+edge_cf_ok=$(edge_cf_chain_case '{"allowedTokens":{"owner":"token-abcdefgh"},"nodes":[]}') \
+    || fail "reality-cloudflare 串联校验失败：${edge_cf_ok}"
+assert_not_contains "reality-cloudflare 安装不再提示优选前缀" "${edge_cf_ok}" "UNEXPECTED_PROMPT"
+assert_contains "reality-cloudflare 归一化通过且不写 cdnEdgeAddress" "${edge_cf_ok}" "REJECT=0"
+assert_equal "reality-cloudflare 归一化后 CF_EDGE_ADDRESS 为空" "" \
+    "$(sed -n 's/^EDGE=//p' <<<"${edge_cf_ok}")"
+edge_cf_legacy_cfg='{"allowedTokens":{"owner":"token-abcdefgh"},"nodes":[],"cdnEdgeAddress":"k7m2qp4x9d.cloudflare.182682.xyz"}'
+edge_cf_chain=$(edge_cf_chain_case "${edge_cf_legacy_cfg}") \
+    || fail "reality-cloudflare 历史字段校验失败：${edge_cf_chain}"
+assert_contains "reality-cloudflare 拒绝历史 cdnEdgeAddress" "${edge_cf_chain}" "REJECT=1"
+assert_contains "reality-cloudflare 拒绝时点名该字段" "${edge_cf_chain}" "cdnEdgeAddress"
+assert_contains "reality-cloudflare 拒绝时提示删除" "${edge_cf_chain}" "请删除该字段"
 
 # 9e. 结构断言：每个「定义 update_subscription 且渲染订阅」的模式库，
 # 都必须在快照与写运行配置之前校验订阅配置（验收条件 4 结构证据）。

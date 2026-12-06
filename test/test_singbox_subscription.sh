@@ -168,9 +168,9 @@ for artifact in base64.txt mihomo.yaml mihomo-ios.yaml singbox.json \
     base64-all.txt mihomo-all.yaml mihomo-ios-all.yaml singbox-all.json; do
     [[ -s "${out}/subs/${artifact}" ]] || fail "缺少订阅产物：${artifact}"
 done
-# 桌面端开启并发建连；iOS 变体同时关闭 tcp-concurrent 并剔光 sniffer 段（后台内存红线）。
-grep -q '^tcp-concurrent: true$' "${out}/subs/mihomo.yaml" \
-    || fail "mihomo.yaml 未开启 tcp-concurrent"
+# 默认精简模板 mihomo.yaml 对齐 easy_x：全平台关闭 tcp-concurrent 与 sniffer（满足 iOS 50 MiB 红线）。
+grep -q '^tcp-concurrent: false$' "${out}/subs/mihomo.yaml" \
+    || fail "mihomo.yaml 未关闭 tcp-concurrent"
 grep -q '^tcp-concurrent: false$' "${out}/subs/mihomo-ios.yaml" \
     || fail "mihomo-ios.yaml 未关闭 tcp-concurrent"
 if grep -q 'sniffer:' "${out}/subs/mihomo-ios.yaml"; then
@@ -408,17 +408,19 @@ while IFS='|' read -r profile expected_default has_direct; do
     fi
     assert_not_contains "${profile} 默认订阅不含 optional 节点" "$(tags "${mode_json}")" "R-可用"
     assert_contains "${profile} all 订阅包含 optional 节点" "$(tags "${mode_out}/subs/singbox-all.json")" "R-可用"
-    # CDN 传输按 CDN 家族分流：模式 4（橙云）httpupgrade + http/1.1 ALPN，CloudFront 保持 ws。
+    # CDN 传输按 CDN 家族分流：模式 4（橙云）6 个固定大厂域 httpupgrade + urltest 组，CloudFront 保持单节点 ws。
     case "${profile}" in
     reality-cloudflare) mode_transport=httpupgrade ;;
     *) mode_transport=ws ;;
     esac
-    assert_equal "${profile} 本机 CDN 节点传输" "${mode_transport} cf.example.com" \
-        "$(jq -r '.outbounds[] | select(.tag == "🇺🇸CF") |
-            "\(.transport.type) \(.transport.host // .transport.headers.Host)"' "${mode_json}")"
     if [[ "${mode_transport}" == "httpupgrade" ]]; then
-        assert_equal "${profile} 本机 CDN 节点锁 ALPN http/1.1" '["http/1.1"]' \
-            "$(jq -c '.outbounds[] | select(.tag == "🇺🇸CF") | .tls.alpn' "${mode_json}")"
+        assert_equal "${profile} 固定大厂域节点传输" "httpupgrade cf.example.com" \
+            "$(jq -r '.outbounds[] | select(.tag == "🇺🇸CF-Shopify") |
+                "\(.transport.type) \(.transport.host)"' "${mode_json}")"
+        assert_equal "${profile} 固定大厂域节点锁 ALPN http/1.1" '["http/1.1"]' \
+            "$(jq -c '.outbounds[] | select(.tag == "🇺🇸CF-Shopify") | .tls.alpn' "${mode_json}")"
+        assert_equal "${profile} 橙云 urltest 组包含 6 个固定大厂域" '6' \
+            "$(jq -r '.outbounds[] | select(.tag == "🇺🇸CF" and .type == "urltest") | .outbounds | length' "${mode_json}")"
         assert_contains "${profile} Mihomo 开启 v2ray-http-upgrade" \
             "$(<"${mode_out}/subs/mihomo.yaml")" "v2ray-http-upgrade: true"
     else
@@ -473,13 +475,13 @@ assert_equal "模式 4 本机 Reality 节点字段" \
     "vless direct.example.com 443 ${VLESS_UUID} xtls-rprx-vision direct.example.com ${REALITY_PBK} ${REALITY_SID} chrome xudp" \
     "$(jq -r '.outbounds[] | select(.tag == "🇺🇸直连") |
         "\(.type) \(.server) \(.server_port) \(.uuid) \(.flow) \(.tls.server_name) \(.tls.reality.public_key) \(.tls.reality.short_id) \(.tls.utls.fingerprint) \(.packet_encoding)"' "${reality_cf_json}")"
-assert_equal "模式 4 本机橙云节点字段" \
-    "vless cf.example.com 443 ${VLESS_UUID} httpupgrade cf.example.com ${VLESS_PATH} cf.example.com [\"http/1.1\"] xudp" \
-    "$(jq -r '.outbounds[] | select(.tag == "🇺🇸CF") |
+assert_equal "模式 4 固定大厂域 Shopify 节点字段" \
+    "vless shops.myshopify.com 443 ${VLESS_UUID} httpupgrade cf.example.com ${VLESS_PATH} cf.example.com [\"http/1.1\"] xudp" \
+    "$(jq -r '.outbounds[] | select(.tag == "🇺🇸CF-Shopify") |
         "\(.type) \(.server) \(.server_port) \(.uuid) \(.transport.type) \(.tls.server_name) \(.transport.path) \(.transport.host) \(.tls.alpn) \(.packet_encoding)"' "${reality_cf_json}")"
-assert_equal "模式 4 两个本机节点按 Reality → 橙云 顺序" \
+assert_equal "模式 4 PROXY 前两位为 Reality 与橙云 urltest 组" \
     '["🇺🇸直连","🇺🇸CF"]' \
-    "$(jq -c '[.outbounds[] | select(.tag == "🇺🇸直连" or .tag == "🇺🇸CF") | .tag]' "${reality_cf_json}")"
+    "$(jq -c '.outbounds[] | select(.tag == "PROXY") | .outbounds[0:2]' "${reality_cf_json}")"
 assert_not_contains "模式 4 订阅不泄私钥" "$(<"${reality_cf_json}")" "${REALITY_PRIV}"
 assert_equal "模式 4 不生成 AnyTLS 节点" "0" \
     "$(jq -r '[.outbounds[] | select(.type == "anytls")] | length' "${reality_cf_json}")"

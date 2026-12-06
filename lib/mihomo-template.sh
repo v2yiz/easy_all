@@ -75,14 +75,31 @@ validate_mihomo_template() {
         die "自定义 Mihomo 模板须经内核校验：请安装 mihomo 或设置 MIHOMO_CHECK_BIN"
     fi
     check_dir=$(mktemp -d) || die "无法创建 Mihomo 校验目录"
-    # Supply a harmless node so the core can validate the complete template.
+    # 只替换占位符，不改变模板本身：假节点便于内核校验完整配置；组占位换成与
+    # cloudflare_render_mihomo_load_balance_group 同形的隐藏均载组，让「PROXY 引用后置分组」
+    # 与 hidden/load-balance/lazy/interval/url 这组字段也过一遍真实内核。
     awk '
         $0 == "# EASY_ALL_PROXY_NODE" {
             print "  - {name: easy-all-check, type: socks5, server: 127.0.0.1, port: 9}"
             next
         }
-        $0 == "# EASY_ALL_PROXY_NAME" { print "        - easy-all-check"; next }
-        $0 == "# EASY_ALL_PROXY_GROUP" { next }
+        $0 == "# EASY_ALL_PROXY_NAME" {
+            print "        - easy-all-check"
+            print "        - easy-all-check-group"
+            next
+        }
+        $0 == "# EASY_ALL_PROXY_GROUP" {
+            print "    - name: easy-all-check-group"
+            print "      type: load-balance"
+            print "      strategy: round-robin"
+            print "      hidden: true"
+            print "      url: \047https://www.gstatic.com/generate_204\047"
+            print "      interval: 300"
+            print "      lazy: false"
+            print "      proxies:"
+            print "        - easy-all-check"
+            next
+        }
         { print }
     ' "${source}" >"${check_dir}/config.yaml"
     "${binary}" -t -d "${MIHOMO_CHECK_HOME:-${check_dir}}" \

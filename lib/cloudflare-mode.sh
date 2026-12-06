@@ -117,7 +117,7 @@ collect_cloudflare_install_inputs() {
     VLESS_PATH=$(normalize_vless_path "${VLESS_PATH:-}")
     validate_vless_path "${VLESS_PATH}" || die "VLESS 路径无效：${VLESS_PATH}"
 
-    CF_NODE_PREFIX=$(prompt_value 'CDN 节点名（完整单节点名）' "${CF_NODE_PREFIX:-🇺🇸CF}")
+    CF_NODE_PREFIX=$(prompt_value 'CDN 节点名（兼默认均载组名）' "${CF_NODE_PREFIX:-🇺🇸CF}")
     validate_node_name "${CF_NODE_PREFIX}" || die "节点名无效（1-64 字符，不能含控制字符）"
     cdn_node_name_reserved "${CF_NODE_PREFIX}" && die "节点名不能使用保留组名：${CF_NODE_PREFIX}"
     SUB_DOWNLOAD_NAME=$(normalize_sub_download_name \
@@ -213,37 +213,46 @@ write_runtime_config() {
     runtime_write_config 0 "${subscription_ok}"
 }
 
-# 订阅渲染用 Phase 1 builder：节点与订阅同域，无需源站密钥，服务端为 Xray XHTTP。
+# 订阅渲染：Base64 平铺单 CDN 节点与 6 个固定大厂边缘域节点；Mihomo 仅将 6 个固定大厂域
+# 收进隐藏均载组（默认组名沿用 CF_NODE_PREFIX，可由 cdnGroupName 自定义），不平铺进 PROXY。
 build_node_links() {
-    local extra
+    local extra entry suffix domain
     build_xray_xhttp_link
     printf '\n'
+    for entry in "${CLOUDFLARE_FIXED_EDGE_ENDPOINTS[@]}"; do
+        suffix=${entry%%|*}
+        domain=${entry#*|*}
+        build_xray_xhttp_link "${domain}" "${CF_NODE_PREFIX}-${suffix}"
+        printf '\n'
+    done
     extra=$(aggregation_node_links)
     [[ -z "${extra}" ]] || printf '%s\n' "${extra}"
     return 0
 }
 
 build_mihomo_nodes() {
-    local extra
-    build_mihomo_xray_xhttp_node
-    printf '\n'
+    local extra entry suffix domain
+    for entry in "${CLOUDFLARE_FIXED_EDGE_ENDPOINTS[@]}"; do
+        suffix=${entry%%|*}
+        domain=${entry#*|*}
+        build_mihomo_xray_xhttp_node "${domain}" "${CF_NODE_PREFIX}-${suffix}"
+        printf '\n'
+    done
     extra=$(aggregation_mihomo_nodes)
     [[ -z "${extra}" ]] || printf '%s\n' "${extra}"
     return 0
 }
 
 build_mihomo_proxy_names() {
-    local extra
-    aggregation_node_names >/dev/null 2>&1 || true
+    local extra group_name
     extra=$(aggregation_node_names) || extra='[]'
-    jq -nr --argjson names "$(cdn_local_node_names)" --argjson extra "${extra}" \
-        '($names + $extra)[] | "        - \(.|@json)"'
+    group_name=$(cloudflare_cdn_group_name)
+    jq -nr --arg group "${group_name}" --argjson extra "${extra}" \
+        '([$group] + $extra)[] | "        - \(.|@json)"'
 }
 
-# 模式 1 没有额外 CDN 分组；模板占位必须成功输出空内容。
 build_mihomo_proxy_groups() {
-    printf ''
-    return 0
+    cloudflare_render_mihomo_load_balance_group
 }
 
 cloudflare_template_snapshot_file() {
@@ -510,7 +519,7 @@ apply_cloud_resources() {
 
 update_subscription() {
     (($# == 0)) || die "edit-sub 不接受额外参数"
-    local raw_config="" caller_config=${SUBSCRIPTION_CONFIG:-} chosen_name=""
+    local raw_config="" caller_config=${SUBSCRIPTION_CONFIG:-} chosen_name="" chosen_cf_name=""
     require_root
     # 交互输入先于写锁收集：edit-sub 停在提示上时，共享同一把排他锁的运行时任务会整段时间
     # 取不到锁。输入完成后再取锁并重新 load_state，按最新状态继续。
@@ -518,6 +527,9 @@ update_subscription() {
     # 旧版 sing-box 模式 1 必须在用户输入订阅配置之前就被阻断，并在取锁后复核一次。
     cloudflare_require_xray_binary
     if [[ -t 0 ]]; then
+        chosen_cf_name=$(prompt_value 'CDN 节点名（兼默认均载组名）' "${CF_NODE_PREFIX}")
+        validate_node_name "${chosen_cf_name}" || die "节点名无效（1-64 字符，不能含控制字符）"
+        cdn_node_name_reserved "${chosen_cf_name}" && die "节点名不能使用保留组名：${chosen_cf_name}"
         chosen_name=$(normalize_sub_download_name \
             "$(prompt_value 'Mihomo 下载文件名（不含 .yaml）' "${SUB_DOWNLOAD_NAME}")")
         raw_config=$(choose_subscription_config "${SUBSCRIPTION_CONFIG:-}")
@@ -528,7 +540,9 @@ update_subscription() {
     acquire_runtime_write_lock 30
     collect_installed_state
     cloudflare_require_xray_binary
+    [[ -z "${chosen_cf_name}" ]] || CF_NODE_PREFIX=${chosen_cf_name}
     [[ -z "${chosen_name}" ]] || SUB_DOWNLOAD_NAME=${chosen_name}
+    cdn_validate_local_node_names || die "本机节点名无效或与保留组名冲突"
     cdn_apply_subscription_config "${raw_config}" \
         || die "订阅配置无效：需包含 allowedTokens 与 nodes；节点仅支持 vless reality/tcp、vless tls/xhttp 与 mieru"
     # 新配置已强校验：旧订阅的损坏标记必须清零，否则后续写配置仍判订阅不可用。

@@ -28,7 +28,6 @@ readonly CLOUDFRONT_CONNECTION_ATTEMPTS="2"
 readonly CLOUDFRONT_CONNECTION_TIMEOUT="5"
 readonly CLOUDFRONT_ORIGIN_READ_TIMEOUT="120"
 readonly CLOUDFRONT_ORIGIN_KEEPALIVE_TIMEOUT="120"
-readonly CLOUDFRONT_PRICE_CLASS="PriceClass_100"
 readonly CLOUDFRONT_DEPLOY_WAIT_ATTEMPTS="60"
 readonly CLOUDFRONT_DEPLOY_WAIT_SECONDS="10"
 # 删除分发后 ACM 的 InUseBy 需要时间收敛：有界重试 describe，耗尽后按既有归属口径保留。
@@ -608,7 +607,6 @@ build_distribution_config() {
         --argjson connection_timeout "${CLOUDFRONT_CONNECTION_TIMEOUT}" \
         --argjson origin_read_timeout "${CLOUDFRONT_ORIGIN_READ_TIMEOUT}" \
         --argjson origin_keepalive_timeout "${CLOUDFRONT_ORIGIN_KEEPALIVE_TIMEOUT}" \
-        --arg price_class "${CLOUDFRONT_PRICE_CLASS}" \
         --arg certificate "${AWS_ACM_CERTIFICATE_ARN}" '
         {
           CallerReference:$caller,
@@ -638,7 +636,7 @@ build_distribution_config() {
           },
           CacheBehaviors:{Quantity:0},CustomErrorResponses:{Quantity:0},
           Comment:$comment,Logging:{Enabled:false,IncludeCookies:false,Bucket:"",Prefix:""},
-          PriceClass:$price_class,Enabled:true,
+          PriceClass:"PriceClass_All",Enabled:true,
           ViewerCertificate:{CloudFrontDefaultCertificate:false,ACMCertificateArn:$certificate,
             SSLSupportMethod:"sni-only",MinimumProtocolVersion:"TLSv1.2_2021"},
           Restrictions:{GeoRestriction:{RestrictionType:"none",Quantity:0}},
@@ -1099,7 +1097,6 @@ build_mihomo_nodes() {
 
 build_mihomo_proxy_names() {
     local extra
-    aggregation_node_names >/dev/null 2>&1 || true
     extra=$(aggregation_node_names) || extra='[]'
     jq -nr --argjson names "$(cdn_local_node_names)" --argjson extra "${extra}" \
         '($names + $extra)[] | "        - \(.|@json)"'
@@ -1611,11 +1608,23 @@ cdn_establish_denied_boundary() {
 update_subscription() {
     (($# == 0)) || die "edit-sub 不接受额外参数"
     local raw_config="" caller_config=${SUBSCRIPTION_CONFIG:-} restricted=0 chosen_name=""
+    local chosen_direct_name="" chosen_cf_name=""
     require_root
     # 交互输入先于写锁收集：edit-sub 停在提示上时，共享同一把排他锁的流量守卫会整段时间
     # 取不到锁而跳过监控与熔断。输入完成后再取锁并重新 load_state，按最新状态继续。
     collect_installed_state
     if [[ -t 0 ]]; then
+        if runtime_has_direct_entry; then
+            chosen_direct_name=$(prompt_value '直连节点名' "${DIRECT_NODE_NAME}")
+            validate_node_name "${chosen_direct_name}" || die "直连节点名无效（1-64 字符，不能含控制字符）"
+            cdn_node_name_reserved "${chosen_direct_name}" && die "直连节点名不能使用保留组名：${chosen_direct_name}"
+        fi
+        chosen_cf_name=$(prompt_value 'CloudFront 节点名（完整单节点名）' "${CF_NODE_PREFIX}")
+        validate_node_name "${chosen_cf_name}" || die "节点名无效（1-64 字符，不能含控制字符）"
+        cdn_node_name_reserved "${chosen_cf_name}" && die "节点名不能使用保留组名：${chosen_cf_name}"
+        if [[ -n "${chosen_direct_name}" && "${chosen_direct_name}" == "${chosen_cf_name}" ]]; then
+            die "直连节点名与 CloudFront 节点名不能重复"
+        fi
         chosen_name=$(normalize_sub_download_name \
             "$(prompt_value 'Mihomo 下载文件名（不含 .yaml）' "${SUB_DOWNLOAD_NAME}")")
         raw_config=$(choose_subscription_config "${SUBSCRIPTION_CONFIG:-}")
@@ -1625,7 +1634,10 @@ update_subscription() {
     # 提示已在锁外完成：这里给短暂等待，避免刚填完输入就撞上守卫的持锁窗口而整段丢弃。
     acquire_runtime_write_lock 30
     collect_installed_state
+    [[ -z "${chosen_direct_name}" ]] || DIRECT_NODE_NAME=${chosen_direct_name}
+    [[ -z "${chosen_cf_name}" ]] || CF_NODE_PREFIX=${chosen_cf_name}
     [[ -z "${chosen_name}" ]] || SUB_DOWNLOAD_NAME=${chosen_name}
+    cdn_validate_local_node_names || die "本机节点名无效或重复"
     cdn_require_traffic_usage
     if cdn_traffic_needs_restricted_recovery; then
         restricted=1

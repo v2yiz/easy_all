@@ -114,7 +114,7 @@ collect_direct_cdn_domain() {
 }
 
 collect_direct_cdn_node_name() {
-    CF_NODE_PREFIX=$(prompt_value 'CDN 节点名（完整单节点名）' "${CF_NODE_PREFIX:-🇺🇸CF}")
+    CF_NODE_PREFIX=$(prompt_value 'CDN 节点名（兼默认均载组名）' "${CF_NODE_PREFIX:-🇺🇸CF}")
     validate_node_name "${CF_NODE_PREFIX}" || die "节点名无效（1-64 字符，不能含控制字符）"
     # 最后一个判定正常时返回 1（未占用保留组名）：显式 return，避免调用方 errexit 中断。
     cdn_node_name_reserved "${CF_NODE_PREFIX}" && die "节点名不能使用保留组名：${CF_NODE_PREFIX}"
@@ -260,17 +260,29 @@ write_runtime_config() {
 }
 
 build_node_links() {
-    local extra
+    local extra entry suffix domain
     if runtime_uses_xray; then
         build_xray_reality_link
         printf '\n'
         build_xray_xhttp_link
         printf '\n'
+        for entry in "${CLOUDFLARE_FIXED_EDGE_ENDPOINTS[@]}"; do
+            suffix=${entry%%|*}
+            domain=${entry#*|*}
+            build_xray_xhttp_link "${domain}" "${CF_NODE_PREFIX}-${suffix}"
+            printf '\n'
+        done
     else
         build_reality_link
         printf '\n'
         build_vless_ws_link
         printf '\n'
+        for entry in "${CLOUDFLARE_FIXED_EDGE_ENDPOINTS[@]}"; do
+            suffix=${entry%%|*}
+            domain=${entry#*|*}
+            build_vless_ws_link "${domain}" "${CF_NODE_PREFIX}-${suffix}"
+            printf '\n'
+        done
     fi
     extra=$(aggregation_node_links)
     [[ -z "${extra}" ]] || printf '%s\n' "${extra}"
@@ -278,17 +290,25 @@ build_node_links() {
 }
 
 build_mihomo_nodes() {
-    local extra
+    local extra entry suffix domain
     if runtime_uses_xray; then
         build_mihomo_xray_reality_node
         printf '\n'
-        build_mihomo_xray_xhttp_node
-        printf '\n'
+        for entry in "${CLOUDFLARE_FIXED_EDGE_ENDPOINTS[@]}"; do
+            suffix=${entry%%|*}
+            domain=${entry#*|*}
+            build_mihomo_xray_xhttp_node "${domain}" "${CF_NODE_PREFIX}-${suffix}"
+            printf '\n'
+        done
     else
         build_mihomo_reality_node
         printf '\n'
-        build_mihomo_ws_node
-        printf '\n'
+        for entry in "${CLOUDFLARE_FIXED_EDGE_ENDPOINTS[@]}"; do
+            suffix=${entry%%|*}
+            domain=${entry#*|*}
+            build_mihomo_ws_node "${domain}" "${CF_NODE_PREFIX}-${suffix}"
+            printf '\n'
+        done
     fi
     extra=$(aggregation_mihomo_nodes)
     [[ -z "${extra}" ]] || printf '%s\n' "${extra}"
@@ -296,16 +316,15 @@ build_mihomo_nodes() {
 }
 
 build_mihomo_proxy_names() {
-    local extra
-    aggregation_node_names >/dev/null 2>&1 || true
+    local extra group_name
     extra=$(aggregation_node_names) || extra='[]'
-    jq -nr --argjson names "$(cdn_local_node_names)" --argjson extra "${extra}" \
-        '($names + $extra)[] | "        - \(.|@json)"'
+    group_name=$(cloudflare_cdn_group_name)
+    jq -nr --arg direct "${DIRECT_NODE_NAME}" --arg group "${group_name}" --argjson extra "${extra}" \
+        '([$direct, $group] + $extra)[] | "        - \(.|@json)"'
 }
 
 build_mihomo_proxy_groups() {
-    printf ''
-    return 0
+    cloudflare_render_mihomo_load_balance_group
 }
 
 direct_template_snapshot_file() {
@@ -657,11 +676,19 @@ apply_cloud_resources() {
 update_subscription() {
     (($# == 0)) || die "edit-sub 不接受额外参数"
     local raw_config="" caller_config=${SUBSCRIPTION_CONFIG:-} chosen_name=""
+    local chosen_direct_name="" chosen_cf_name=""
     require_root
     # 交互输入先于写锁收集：edit-sub 停在提示上时，共享同一把排他锁的运行时任务会整段时间
     # 取不到锁。输入完成后再取锁并重新 load_state，按最新状态继续。
     collect_installed_state
     if [[ -t 0 ]]; then
+        chosen_direct_name=$(prompt_value '直连节点名' "${DIRECT_NODE_NAME}")
+        validate_node_name "${chosen_direct_name}" || die "直连节点名无效（1-64 字符，不能含控制字符）"
+        cdn_node_name_reserved "${chosen_direct_name}" && die "直连节点名不能使用保留组名：${chosen_direct_name}"
+        chosen_cf_name=$(prompt_value 'CDN 节点名（兼默认均载组名）' "${CF_NODE_PREFIX}")
+        validate_node_name "${chosen_cf_name}" || die "节点名无效（1-64 字符，不能含控制字符）"
+        cdn_node_name_reserved "${chosen_cf_name}" && die "节点名不能使用保留组名：${chosen_cf_name}"
+        [[ "${chosen_direct_name}" != "${chosen_cf_name}" ]] || die "直连节点名与 CDN 节点名不能重复"
         chosen_name=$(normalize_sub_download_name \
             "$(prompt_value 'Mihomo 下载文件名（不含 .yaml）' "${SUB_DOWNLOAD_NAME}")")
         raw_config=$(choose_subscription_config "${SUBSCRIPTION_CONFIG:-}")
@@ -671,7 +698,10 @@ update_subscription() {
     # 提示已在锁外完成：这里给短暂等待，避免刚填完输入就撞上守卫的持锁窗口而整段丢弃。
     acquire_runtime_write_lock 30
     collect_installed_state
+    [[ -z "${chosen_direct_name}" ]] || DIRECT_NODE_NAME=${chosen_direct_name}
+    [[ -z "${chosen_cf_name}" ]] || CF_NODE_PREFIX=${chosen_cf_name}
     [[ -z "${chosen_name}" ]] || SUB_DOWNLOAD_NAME=${chosen_name}
+    cdn_validate_local_node_names || die "本机节点名无效或重复"
     cdn_apply_subscription_config "${raw_config}" \
         || die "订阅配置无效：需包含 allowedTokens 与 nodes；节点仅支持 vless reality/tcp、vless tls/xhttp 与 mieru"
     CDN_SUBSCRIPTION_CORRUPT=0

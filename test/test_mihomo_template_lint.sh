@@ -365,23 +365,31 @@ for template in "${TEMPLATES[@]}"; do
     bare=$(policy_prefix_violations "${path}")
     [[ -z "${bare}" ]] || fail "${template}: nameserver-policy prefix violation: ${bare//$'\n'/; }"
 
-    # 8. sniffer 只允许嗅探 HTTP/TLS。嗅探 QUIC 要解析握手，只会给 UDP 首包白加等待与内存开销；
-    #    没有域名信息的 QUIC 由 geoip 与 MATCH 按已有目标 IP 兜底分流。
-    #    先剔除注释行，避免注释里的半角 "QUIC:" 造成假失败。
+    # 8. 默认精简模板 mihomo.yaml 对齐 easy_x：关闭 sniffer 以满足 iPhone 50 MiB 内存上限；
+    #    其余模板保留 HTTP/TLS 嗅探并禁止 QUIC 嗅探。
     sniffer=$(top_level_block sniffer "${path}")
-    [[ -n "${sniffer}" ]] || fail "${template}: missing sniffer block"
-    sniffer_body=$(printf '%s\n' "${sniffer}" | grep -v '^[[:space:]]*#' || true)
-    if grep -qiE '^[[:space:]]*quic[[:space:]]*:' <<<"${sniffer_body}"; then
-        fail "${template}: QUIC sniffing must stay disabled (only HTTP/TLS are sniffed)"
+    active_rules=$(top_level_block rules "${path}" | grep -E '^[[:space:]]*-' || true)
+    if [[ "${template}" == "mihomo.yaml" ]]; then
+        [[ -z "${sniffer}" ]] || fail "${template}: 默认精简模板不应启用 sniffer"
+        ! grep -Eq 'GEOIP,LAN' <<<"${active_rules}" \
+            || fail "${template}: 默认精简模板应使用内联 private-ip 替代 GEOIP,LAN"
+        grep -Fq 'RULE-SET,private-ip,DIRECT,no-resolve' <<<"${active_rules}" \
+            || fail "${template}: 默认精简模板缺少 private-ip 规则"
+    else
+        [[ -n "${sniffer}" ]] || fail "${template}: missing sniffer block"
+        sniffer_body=$(printf '%s\n' "${sniffer}" | grep -v '^[[:space:]]*#' || true)
+        if grep -qiE '^[[:space:]]*quic[[:space:]]*:' <<<"${sniffer_body}"; then
+            fail "${template}: QUIC sniffing must stay disabled (only HTTP/TLS are sniffed)"
+        fi
+        grep -qiE '^[[:space:]]*tls[[:space:]]*:' <<<"${sniffer_body}" \
+            || fail "${template}: sniffer must keep TLS sniffing"
+        skip_domains=$(section_list_items sniffer skip-domain "${path}")
+        [[ -n "${skip_domains}" ]] || fail "${template}: sniffer missing skip-domain"
+        for skip_entry in 'Mijia Cloud' '+.push.apple.com' '+.oray.com'; do
+            grep -Fxq -- "${skip_entry}" <<<"${skip_domains}" \
+                || fail "${template}: sniffer skip-domain missing ${skip_entry}"
+        done
     fi
-    grep -qiE '^[[:space:]]*tls[[:space:]]*:' <<<"${sniffer_body}" \
-        || fail "${template}: sniffer must keep TLS sniffing"
-    skip_domains=$(section_list_items sniffer skip-domain "${path}")
-    [[ -n "${skip_domains}" ]] || fail "${template}: sniffer missing skip-domain"
-    for skip_entry in 'Mijia Cloud' '+.push.apple.com' '+.oray.com'; do
-        grep -Fxq -- "${skip_entry}" <<<"${skip_domains}" \
-            || fail "${template}: sniffer skip-domain missing ${skip_entry}"
-    done
 
     # 9. dns 段必须显式声明纯 IP 的 default-nameserver：Mihomo 用它解析 DoH 服务器自已的域名（doh.pub），
     #    不能靠系统解析（TUN dns-hijack 下会绕回自身），也不能回落到内置列表里的境外源。
@@ -424,13 +432,19 @@ for template in "${TEMPLATES[@]}"; do
     [[ -z "${bad_payloads}" ]] \
         || fail "${template}: invalid telegram-fallback payload: ${bad_payloads//$'\n'/ }"
 
-    # 12. 桌面端开启并发建连（iOS 变体下发时才改回 false，见 strip_mihomo_sniffer）；
+    # 12. tcp-concurrent：默认精简模板（mihomo.yaml）全平台关闭；common/classic 桌面端开启，
+    #     iOS 变体下发时才由 strip_mihomo_sniffer 改回 false。
     #     仅针对走 PROXY 的流量拒绝 UDP/443（QUIC），完整放行所有 DIRECT 流量：
     #     - 前置 PROXY 规则集必须有对应的 UDP/443 拒绝规则，且位于 captive-portal 之后、各自 PROXY 规则之前；
     #     - 兜底 AND,((NETWORK,UDP),(DST-PORT,443)),REJECT 必须严格位于 geoip-cn(DIRECT) 之后、MATCH,PROXY 之前。
     concurrent=$(sed -n 's/^tcp-concurrent:[[:space:]]*//p' "${path}")
-    [[ "${concurrent}" == "true" ]] \
-        || fail "${template}: tcp-concurrent must be true（实际：${concurrent:-<缺失>}）"
+    if [[ "${template}" == "mihomo.yaml" ]]; then
+        [[ "${concurrent}" == "false" ]] \
+            || fail "${template}: 默认精简模板 tcp-concurrent must be false（实际：${concurrent:-<缺失>}）"
+    else
+        [[ "${concurrent}" == "true" ]] \
+            || fail "${template}: tcp-concurrent must be true（实际：${concurrent:-<缺失>}）"
+    fi
     rules_block=$(awk '
         /^rules:[[:space:]]*$/ { inside = 1; next }
         inside && /^[^[:space:]#]/ { exit }
@@ -439,6 +453,9 @@ for template in "${TEMPLATES[@]}"; do
     [[ -n "${rules_block}" ]] || fail "${template}: missing rules block"
     expected_quic_sets=(geosite-google proxy-services)
     case "${template}" in
+        mihomo.yaml)
+            expected_quic_sets+=(geosite-ai)
+            ;;
         mihomo-common.yaml)
             expected_quic_sets+=(geosite-foreign)
             ;;
@@ -462,19 +479,20 @@ for template in "${TEMPLATES[@]}"; do
         || fail "${template}: 不应再保留冗余的 google-quic-fallback 集合"
     bad_udp443=$(grep -E '^[[:space:]]*-' <<<"${rules_block}" \
         | grep -E 'NETWORK,UDP|DST-PORT,443' \
-        | grep -Ev 'AND,\(\(NETWORK,UDP\),\(DST-PORT,443\)(,\(RULE-SET,(geosite-google|proxy-services|geosite-foreign|geosite-github|geosite-openai|geosite-anthropic|geosite-ai-chat)\))?\),REJECT' || true)
+        | grep -Ev 'AND,\(\(NETWORK,UDP\),\(DST-PORT,443\)(,\(RULE-SET,(geosite-google|geosite-ai|proxy-services|geosite-foreign|geosite-github|geosite-openai|geosite-anthropic|geosite-ai-chat)\))?\),REJECT' || true)
     [[ -z "${bad_udp443}" ]] \
         || fail "${template}: 存在未预期的 UDP/443 规则：$(head -1 <<<"${bad_udp443}")"
     fallback_quic_count=$(grep -cE "^[[:space:]]*-[[:space:]]*'?AND,\(\(NETWORK,UDP\),\(DST-PORT,443\)\),REJECT'?$" <<<"${rules_block}" || true)
     [[ "${fallback_quic_count}" == "1" ]] \
         || fail "${template}: 兜底 UDP/443 拒绝规则必须恰好 1 条（实际：${fallback_quic_count}）"
     geoip_cn_line=$(grep -nE "^[[:space:]]*-[[:space:]]*'?RULE-SET,geoip-cn,DIRECT,no-resolve'?$" <<<"${rules_block}" | head -1 | cut -d: -f1)
+    telegram_line=$(grep -nE "^[[:space:]]*-[[:space:]]*'?RULE-SET,(telegram-fallback|geoip-telegram),PROXY,no-resolve'?$" <<<"${rules_block}" | head -1 | cut -d: -f1)
     fallback_quic_line=$(grep -nE "^[[:space:]]*-[[:space:]]*'?AND,\(\(NETWORK,UDP\),\(DST-PORT,443\)\),REJECT'?$" <<<"${rules_block}" | head -1 | cut -d: -f1)
     match_proxy_line=$(grep -nE "^[[:space:]]*-[[:space:]]*'?MATCH,PROXY'?$" <<<"${rules_block}" | head -1 | cut -d: -f1)
-    [[ -n "${geoip_cn_line}" && -n "${fallback_quic_line}" && -n "${match_proxy_line}" ]] \
-        || fail "${template}: 无法定位 geoip-cn / 兜底 QUIC / MATCH,PROXY 顺序"
-    ((geoip_cn_line < fallback_quic_line && fallback_quic_line < match_proxy_line)) \
-        || fail "${template}: 兜底 UDP/443 拒绝规则必须排在 geoip-cn(DIRECT) 之后、MATCH,PROXY 之前"
+    [[ -n "${geoip_cn_line}" && -n "${telegram_line}" && -n "${fallback_quic_line}" && -n "${match_proxy_line}" ]] \
+        || fail "${template}: 无法定位 geoip-cn / telegram / 兜底 QUIC / MATCH,PROXY 顺序"
+    ((geoip_cn_line < fallback_quic_line && telegram_line < fallback_quic_line && fallback_quic_line < match_proxy_line)) \
+        || fail "${template}: geoip-cn(DIRECT) 与 telegram(PROXY) 必须均排在兜底 UDP/443 REJECT 之前、且兜底拒绝早于 MATCH,PROXY"
 
     printf 'ok - %s\n' "${template}"
 done
@@ -569,14 +587,14 @@ awk -v replacement='          - 300.1.1.1/24' '
 [[ -n "$(invalid_telegram_payloads "${payload_probe}")" ]] \
     || fail "非法的 telegram-fallback payload 判定必须能报警（反证失败）"
 
-# 删掉 dns.fake-ip-filter 中的 +.push.apple.com（保留 sniffer.skip-domain 中的同名词条），确认不跨段误判。
+# 删掉 dns.fake-ip-filter 中的 +.push.apple.com（保留 mihomo-common.yaml 中 sniffer.skip-domain 的同名词条），确认不跨段误判。
 fake_ip_probe="${lint_dir}/mihomo-missing-fake-ip-push.yaml"
 awk '
     /^dns:[[:space:]]*$/ { inside = 1; print; next }
     inside && /^[^[:space:]#]/ { inside = 0 }
     inside && /^[[:space:]]*-[[:space:]]*\x27\+\.push\.apple\.com\x27[[:space:]]*$/ { next }
     { print }
-' "${baseline}" >"${fake_ip_probe}"
+' "${ROOT_DIR}/templates/mihomo-common.yaml" >"${fake_ip_probe}"
 if grep -Fxq -- '+.push.apple.com' <<<"$(section_list_items dns fake-ip-filter "${fake_ip_probe}")"; then
     fail "fake-ip-filter 判定不得被 sniffer.skip-domain 同名词条满足（反证失败）"
 fi
@@ -591,6 +609,19 @@ awk '
 ' "${baseline}" >"${route_exclude_probe}"
 if grep -Fxq -- '224.0.0.0/4' <<<"$(section_list_items tun route-exclude-address "${route_exclude_probe}")"; then
     fail "route-exclude-address 判定不得命中注释行（反证失败）"
+fi
+
+# 直测 strip_mihomo_sniffer：对仍含 sniffer 与 tcp-concurrent: true 的 mihomo-classic.yaml 剥离有效。
+stripped_classic="${lint_dir}/mihomo-classic-ios.yaml"
+bash -c '
+    set -Eeuo pipefail
+    source "$1/lib/subscription-auth.sh"
+    strip_mihomo_sniffer "$1/templates/mihomo-classic.yaml"
+' _ "${ROOT_DIR}" >"${stripped_classic}"
+grep -q '^tcp-concurrent: false$' "${stripped_classic}" \
+    || fail "strip_mihomo_sniffer 必须把 tcp-concurrent: true 改写为 false"
+if grep -q '^sniffer:' "${stripped_classic}"; then
+    fail "strip_mihomo_sniffer 必须移除 sniffer 段"
 fi
 
 printf 'ok - mihomo templates IPv4-only indentation\n'

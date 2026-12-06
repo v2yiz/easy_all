@@ -383,8 +383,7 @@ validate_caddy_config "${CADDY_CONFIG}"
               tlsSettings: {serverName: $host, pinnedPeerCertSha256: $pin, alpn: ["h2"]},
               xhttpSettings: {
                 path: $path, host: $host, mode: "stream-up",
-                extra: {headers: {"X-Easy-All-Origin-Key": $secret},
-                        noGRPCHeader: false, uplinkHTTPMethod: "POST"}
+                extra: {headers: {"X-Easy-All-Origin-Key": $secret}}
               }
             }
           }]

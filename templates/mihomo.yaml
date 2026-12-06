@@ -1,11 +1,9 @@
-# COMMON 默认精简版：面向低内存客户端，目标 50MB（未计嗅探开销，开启后需复测），非 iOS 峰值保证。
-# 采用 Mihomo 常用的 Fake-IP、分流 DNS、MRS 与域名优先/IP 兜底组合。
-# 小型内联集合同时用于 DNS 与路由，核心服务不依赖首次下载成功。
-# 不加载整库 DAT；默认加载 cn 与 geolocation-cn 域名库（约 11 万 + 5 千条），不加载 geolocation-!cn 域名库。
-# 未收录域名默认走 PROXY；LAN/CN IP 兜底仅匹配已有真实目标 IP。
-# 与原配置不同：移除宽泛关键字和 ssl.gstatic.com 直连，Google 统一代理。
-# MRS 下载失败保留可用缓存；冷启动依靠内联基础规则，不等价于完整规则覆盖。
-# 内存必须以实际客户端、节点数、TUN 和并发流量的峰值为准，见客户端指南。
+# 全平台唯一精简版：面向低内存客户端，按 iPhone NetworkExtension 50 MiB 上限设计。
+# 关闭 sniffer、tcp-concurrent 与 store-fake-ip；用内联 private-ip 替代内置局域网 GeoIP，彻底避免隐式加载 Country.mmdb。
+# 开启 unified-delay：延迟测试只计预热连接上的第二次请求，不含 TCP/Reality 握手与服务端建连；关闭会让同一节点凭空多出约 3 个 RTT，数字与旧订阅不可比。
+# 不加载整库 DAT；仅按需加载 6 个轻量 MRS（private / ai / google / apple-cn / cn / geoip-cn），7 天更新一次以减少重载峰值。
+# 境外 AI 与 Google 优先走代理且拒掉 UDP/443（QUIC 立即回退 HTTP/2 over TCP）；境内流量走直连，未收录域名默认走 PROXY。
+# 小型内联集合同时用于 DNS 与路由，冷启动或 MRS 下载失败时仍保留核心分流能力。
 # 注意：本模板要求客户端内核支持 rule-providers 的 format: mrs、size-limit 与 direct-nameserver（mihomo 1.19.0+）。
 mixed-port: 1080
 allow-lan: false
@@ -14,61 +12,16 @@ log-level: warning
 ipv6: false
 external-controller: '127.0.0.1:9090'
 unified-delay: true
-tcp-concurrent: true
+tcp-concurrent: false
 profile:
     store-selected: true
-    store-fake-ip: true
-
-sniffer:
-    enable: true
-    force-dns-mapping: true
-    parse-pure-ip: true
-    # 把浏览器自行解析的数字 IP 恢复为嗅探域名，确保分流仍按域名生效；iOS 下发时会自动剔除本段。
-    override-destination: true
-    sniff:
-      HTTP:
-        ports: [80, 8080-8880]
-        override-destination: true
-      TLS:
-        ports: [443, 8443]
-      # 不嗅探 QUIC：嗅探要解析握手，只会给 UDP 首包白加等待与内存开销；
-      # 直连流量保留原生 QUIC，走 PROXY 的 UDP/443 由规则拒绝回退 TCP。
-    skip-domain:
-      # 非标准 SNI 与主流智能家居 / IoT
-      - 'Mijia Cloud'
-      - 'dlg.io.mi.com'
-      - '+.io.mi.com'
-      - '+.home.midea.com'
-      - '+.tuyacn.com'
-      - '+.tuyaus.com'
-      - '+.lechange.cn'
-      - '+.ezvizlife.com'
-      # 系统推送长连接（APNs / FCM）
-      - '+.push.apple.com'
-      - '+.mtalk.google.com'
-      # 远程控制 / 内网穿透 / 异地组网（私有协议常复用 443 端口）
-      - '+.oray.com'
-      - '+.orayimg.com'
-      - '+.todesk.com'
-      - '+.anydesk.com'
-      - '+.parsec.app'
-      - '+.tailscale.com'
-      - '+.tailscale.io'
-      - '+.zerotier.com'
-      # 局域网 / 内网自签服务与 NAS
-      - 'localhost'
-      - '+.local'
-      - '+.lan'
-      - '+.home.arpa'
-      - '+.internal'
-      - '+.synology.me'
-      - '+.direct.quickconnect.to'
+    store-fake-ip: false
 
 tun:
     enable: true
     stack: mixed
     mtu: 1500
-    udp-timeout: 60
+    udp-timeout: 30
     auto-route: true
     auto-detect-interface: true
     inet4-address:
@@ -184,6 +137,16 @@ dns:
       - 'alt6-mtalk.google.com'
       - 'alt7-mtalk.google.com'
       - 'alt8-mtalk.google.com'
+      # 运营商本机号码一键登录与易盾认证（需真实 IP 核验）
+      - '+.cmpassport.com'
+      - '+.id6.me'
+      - '+.open.e.189.cn'
+      - '+.10010.com'
+      - '+.wo.cn'
+      - '+.wostore.cn'
+      - '+.wosms.cn'
+      - '+.dun.163yun.com'
+      - '+.dun.163.com'
     # 纯 IP 引导解析器：Mihomo 用它解析 DNS 服务器自身的域名（如 doh.pub），不走自身 DNS 链、也不进 TUN 的 dns-hijack。
     # 显式写出可避免回落到内置列表（114.114.114.114、223.5.5.5、8.8.8.8、1.0.0.1）里的境外源。
     default-nameserver: [223.5.5.5, 119.29.29.29]
@@ -198,12 +161,9 @@ dns:
       'rule-set:private-fallback,geosite-private': system
       'rule-set:captive-portal': system
       'testingcf.jsdelivr.net': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query']
-      # 代理域名优先于国内集合（例如 services.googleapis.cn）。
-      'rule-set:proxy-services,geosite-google': ['https://1.1.1.1/dns-query#PROXY', 'https://8.8.8.8/dns-query#PROXY']
-      # 微信资源与 Steam 下载优先于完整版的通用境外域名集合。
-      'rule-set:wechat-services,steam-download': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query']
-      'rule-set:apple-cn-fallback,geosite-apple-cn': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query']
-      'rule-set:direct-services,geosite-cn,geosite-geolocation-cn': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query']
+      # 仅用于抢在 +.cn / 国内集合前命中（如 services.googleapis.cn），并非更换默认解析器。
+      'rule-set:proxy-services,geosite-ai,geosite-google': ['https://1.1.1.1/dns-query#PROXY', 'https://8.8.8.8/dns-query#PROXY']
+      'rule-set:wechat-services,steam-download,apple-cn-fallback,geosite-apple-cn,direct-services,geosite-cn': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query']
 
 # 代理节点（VLESS Reality 直连 / VLESS CDN / 聚合节点）由订阅按模式注入，模板本身不放置占位凭据。
 proxies:
@@ -234,6 +194,20 @@ rule-providers:
           - '+.internal'
           - '+.localdomain'
           - '+.home.arpa'
+    # 仅覆盖 IPv4（RFC 1918 + CGNAT + 回环 + 链路本地 + 组播/保留段），刻意排除 198.18.0.0/15 Fake-IP 段；启用 IPv6 需另补对应网段。
+    private-ip:
+        type: inline
+        behavior: ipcidr
+        payload:
+          - '10.0.0.0/8'
+          - '100.64.0.0/10'
+          - '127.0.0.0/8'
+          - '169.254.0.0/16'
+          - '172.16.0.0/12'
+          - '192.168.0.0/16'
+          - '224.0.0.0/4'
+          - '240.0.0.0/4'
+          - '255.255.255.255/32'
     # 认证门户/连接性检测域名：直连并使用系统 DNS，避免被代理规则改道。
     captive-portal:
         type: inline
@@ -258,149 +232,59 @@ rule-providers:
           - 'connectivitycheck.oppomobile.com'
           - 'conn1.oppomobile.com'
           - 'connectivitycheck.heytap.com'
+    # 精简内联代理骨架：优先抢在 +.cn / 国内集前命中，并在冷启动未拉下 MRS 时兜底 Google/AI 的 UDP/443 REJECT；长尾交由 geosite-ai、geosite-google 与 MATCH,PROXY。
     proxy-services:
         type: inline
         behavior: domain
         payload:
-          - '+.gstatic.com'
-          - '+.ipleak.net'
-          - '+.browserscan.net'
-          - '+.surfsharkdns.com'
-          - '+.edns.ip-api.com'
-          - '+.dnsleaktest.com'
-          - '+.dnsleak.com'
-          - '+.expressvpn.com'
-          - '+.nordvpn.com'
-          - '+.surfshark.com'
-          - '+.perfect-privacy.com'
-          - '+.browserleaks.com'
-          - '+.browserleaks.org'
-          - '+.browserleaks.net'
-          - '+.vpnunlimited.com'
-          - '+.whoer.net'
-          - '+.whrq.net'
-          - '+.asmr.one'
-          - 'browser-intake-datadoghq.com'
-          - 'chat.openai.com.cdn.cloudflare.net'
-          - 'openai-api.arkoselabs.com'
-          - 'openaicom-api-bdcpf8c6d2e9atf6.z01.azurefd.net'
-          - 'openaicomproductionae4b.blob.core.windows.net'
-          - 'production-openaicom-storage.azureedge.net'
-          - 'static.cloudflareinsights.com'
-          - '+.ai.com'
-          - '+.algolia.net'
-          - '+.api.statsig.com'
-          - '+.auth0.com'
-          - '+.chatgpt.com'
-          - '+.chatgpt.livekit.cloud'
-          - '+.client-api.arkoselabs.com'
-          - '+.events.statsigapi.net'
-          - '+.featuregates.org'
-          - '+.host.livekit.cloud'
-          - '+.identrust.com'
-          - '+.intercom.io'
-          - '+.intercomcdn.com'
-          - '+.launchdarkly.com'
-          - '+.oaistatic.com'
-          - '+.oaiusercontent.com'
-          - '+.observeit.net'
-          - '+.openai.com'
-          - '+.openaiapi-site.azureedge.net'
-          - '+.openaicom.imgix.net'
-          - '+.segment.io'
-          - '+.sentry.io'
-          - '+.stripe.com'
-          - '+.turn.livekit.cloud'
-          - '+.sora.com'
-          - 'api.msn.com'
-          - 'assets.msn.com'
-          - 'copilot.microsoft.com'
-          - 'gateway.bingviz.microsoft.net'
-          - 'gateway.bingviz.microsoftapp.net'
-          - 'in.appcenter.ms'
-          - 'location.microsoft.com'
-          - 'odc.officeapps.live.com'
-          - 'r.bing.com'
-          - 'self.events.data.microsoft.com'
-          - 'services.bingapis.com'
-          - 'sydney.bing.com'
-          - 'www.bing.com'
-          - '+.api.microsoftapp.net'
-          - '+.bing-shopping.microsoft-falcon.io'
-          - '+.challenges.cloudflare.com'
-          - '+.edgeservices.bing.com'
-          - '+.githubcopilot.com'
-          - '+.gvt2.com'
-          - 'ai.google.dev'
-          - 'alkalimakersuite-pa.clients6.google.com'
-          - 'makersuite.google.com'
-          - '+.bard.google.com'
-          - '+.deepmind.com'
-          - '+.deepmind.google'
-          - '+.gemini.google.com'
-          - '+.generativeai.google'
-          - '+.proactivebackend-pa.googleapis.com'
-          - '+.apis.google.com'
-          - 'cdn.usefathom.com'
-          - '+.anthropic.com'
-          - '+.claude.ai'
-          - '+.grazie.ai'
-          - '+.grazie.aws.intellij.net'
-          - '+.jetbrains.ai'
-          - '+.meta.com'
+          # 抢占 +.cn / 国内集的 Google 与基础设施域名
+          - '+.google.cn'
+          - '+.googleapis.cn'
+          - '+.gstatic.cn'
           - '+.services.googleapis.cn'
           - '+.xn--ngstr-lra8j.com'
+          - '+.gvt1.com'
+          - '+.gvt2.com'
+          - '+.gvt3.com'
+          # Google / YouTube 核心主域：MRS 未就绪（冷启动或镜像失败）时提前命中
+          # PROXY，使降级行为不依赖远程集合是否下载成功；geoip-cn 与私网规则均为
+          # no-resolve，不会因此多出解析。
           - '+.google.com'
-          - '+.google.cn'
           - '+.googleapis.com'
-          - '+.googleapis.cn'
           - '+.googleusercontent.com'
-          - '+.gstatic.cn'
+          - '+.gstatic.com'
           - '+.googlevideo.com'
           - '+.youtube.com'
           - '+.youtu.be'
           - '+.ytimg.com'
           - '+.ggpht.com'
-          - '+.gvt1.com'
-          - '+.gvt3.com'
+          - '+.1e100.net'
           - '+.google.dev'
           - '+.google.ai'
-          - '+.googleblog.com'
-          - '+.googleadservices.com'
-          - '+.googlesyndication.com'
+          - '+.deepmind.com'
+          - '+.deepmind.google'
+          - '+.generativeai.google'
+          # 主流境外 AI 核心主域（长尾交由 geosite-ai MRS 与 MATCH,PROXY）
+          - '+.openai.com'
+          - '+.chatgpt.com'
+          - '+.oaistatic.com'
+          - '+.oaiusercontent.com'
+          - '+.sora.com'
+          - '+.anthropic.com'
+          - '+.claude.ai'
+          - '+.claude.com'
+          - '+.x.ai'
+          - '+.grok.com'
+          - '+.perplexity.ai'
+          - '+.cursor.com'
+          - '+.cursor.sh'
+          - '+.githubcopilot.com'
+          - 'copilot.microsoft.com'
+          # 常用开发与通讯核心主域
           - '+.github.com'
-          - '+.github.io'
           - '+.githubusercontent.com'
-          - '+.githubassets.com'
-          - '+.githubstatus.com'
-          - '+.gitlab.com'
-          - '+.steamcommunity.com'
-          - '+.aka.ms'
-          - '+.1drv.ms'
-          - '+.onedrive.com'
           - '+.telegram.org'
-          - '+.telegram.me'
           - '+.t.me'
-          - '+.telegra.ph'
-          - '+.tdesktop.com'
-          - '+.telesco.pe'
-          - '+.wikipedia.org'
-          - '+.wikimedia.org'
-          - '+.twitter.com'
-          - '+.x.com'
-          - '+.t.co'
-          - '+.twimg.com'
-          - '+.facebook.com'
-          - '+.fbcdn.net'
-          - '+.instagram.com'
-          - '+.cdninstagram.com'
-          - '+.whatsapp.com'
-          - '+.whatsapp.net'
-          - '+.signal.org'
-          - '+.discord.com'
-          - '+.discord.gg'
-          - '+.discordapp.com'
-          - '+.discordapp.net'
     wechat-services:
         type: inline
         behavior: domain
@@ -475,6 +359,8 @@ rule-providers:
           - '+.bytedance.com'
           - '+.byteimg.com'
           - '+.bytecdn.cn'
+          - '+.bytegoofy.com'
+          - '+.bytednsdoc.com'
           - '+.ibytedtos.com'
           - '+.pstatp.com'
           - '+.douyin.com'
@@ -499,14 +385,40 @@ rule-providers:
           - '+.sina.com.cn'
           - '+.xiaohongshu.com'
           - '+.xhscdn.com'
+          # 境内 AI
+          - '+.deepseek.com'
           - '+.kimi.com'
           - '+.moonshot.cn'
           - '+.minimaxi.com'
+          - '+.bigmodel.cn'
+          - '+.zhipuai.cn'
+          # 运营商认证、国内公共 DoH 与云厂商
           - '+.cmpassport.com'
-          - '+.httpdns.pro'
-          - '+.ctobsnssdk.com'
-          - '+.ugdtimg.com'
           - '+.id6.me'
+          - '+.10010.com'
+          - '+.httpdns.pro'
+          - '+.alidns.com'
+          - '+.doh.pub'
+          - '+.volces.com'
+          - '+.volcengine.com'
+          - '+.volccdn.com'
+          # 国内推送、统计与风控 SDK
+          - '+.ctobsnssdk.com'
+          - '+.pangolin-sdk-toutiao.com'
+          - '+.ugdtimg.com'
+          - '+.getui.com'
+          - '+.getui.net'
+          - '+.gepush.com'
+          - '+.igetui.com'
+          - '+.igexin.com'
+          - '+.jpush.cn'
+          - '+.jpush.io'
+          - '+.jiguang.cn'
+          - '+.mob.com'
+          - '+.163yun.com'
+          - '+.netease.im'
+          - '+.umeng.com'
+          - '+.umengcloud.com'
     telegram-fallback:
         type: inline
         behavior: ipcidr
@@ -526,7 +438,7 @@ rule-providers:
         proxy: DIRECT
         url: 'https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/private.mrs'
         path: ./ruleset/geosite-private.mrs
-        interval: 86400
+        interval: 604800
         size-limit: 262144
     geosite-apple-cn:
         type: http
@@ -535,7 +447,7 @@ rule-providers:
         proxy: DIRECT
         url: 'https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/apple-cn.mrs'
         path: ./ruleset/geosite-apple-cn.mrs
-        interval: 86400
+        interval: 604800
         size-limit: 262144
     # 国内域名长尾（含非 .cn 顶级域名）；MRS 常驻约 6 MiB，冷启动失败时回退内联集合。
     geosite-cn:
@@ -545,17 +457,17 @@ rule-providers:
         proxy: DIRECT
         url: 'https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.mrs'
         path: ./ruleset/geosite-cn.mrs
-        interval: 86400
+        interval: 604800
         size-limit: 2097152
-    # 国内 SDK/推送/统计等域名；与 cn 互补，体积小，覆盖 getui/jpush/umeng 等。
-    geosite-geolocation-cn:
+    # 境外 AI 域名集合（体积极小，约 2-3 KB，自动同步社区新增 AI 服务）。
+    geosite-ai:
         type: http
         behavior: domain
         format: mrs
         proxy: DIRECT
-        url: 'https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/geolocation-cn.mrs'
-        path: ./ruleset/geosite-geolocation-cn.mrs
-        interval: 86400
+        url: 'https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-ai-!cn.mrs'
+        path: ./ruleset/geosite-ai.mrs
+        interval: 604800
         size-limit: 262144
     geosite-google:
         type: http
@@ -564,7 +476,7 @@ rule-providers:
         proxy: DIRECT
         url: 'https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/google.mrs'
         path: ./ruleset/geosite-google.mrs
-        interval: 86400
+        interval: 604800
         size-limit: 262144
     geoip-cn:
         type: http
@@ -573,16 +485,7 @@ rule-providers:
         proxy: DIRECT
         url: 'https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/cn.mrs'
         path: ./ruleset/geoip-cn.mrs
-        interval: 86400
-        size-limit: 262144
-    geoip-telegram:
-        type: http
-        behavior: ipcidr
-        format: mrs
-        proxy: DIRECT
-        url: 'https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/telegram.mrs'
-        path: ./ruleset/geoip-telegram.mrs
-        interval: 86400
+        interval: 604800
         size-limit: 262144
 
 rules:
@@ -590,7 +493,7 @@ rules:
     - 'RULE-SET,geosite-private,DIRECT'
     # 零地址拒绝优先于 LAN，避免 0.0.0.0 被当作本地地址直连。
     - 'IP-CIDR,0.0.0.0/8,REJECT,no-resolve'
-    - 'GEOIP,LAN,DIRECT,no-resolve'
+    - 'RULE-SET,private-ip,DIRECT,no-resolve'
     # 单标签主机名不是公网域名；认证门户检测必须在本地直连。
     - 'DOMAIN-REGEX,^[^.]+$,DIRECT'
     - 'RULE-SET,captive-portal,DIRECT'
@@ -598,10 +501,12 @@ rules:
     - 'DOMAIN,yacd.haishan.me,DIRECT'
     # 保留 FCM 无域名连接的端口兜底，仅 TCP；局域网例外已经优先处理。
     - 'AND,((NETWORK,TCP),(DST-PORT,5228-5230)),PROXY'
-    # 仅针对走 PROXY 的流量拒绝 UDP/443（QUIC），强迫回退 HTTP/2 over TCP，避免代理 TCP 隧道内 QUIC-over-TCP 拥塞冲突；所有 DIRECT 流量完整放行 UDP/443。
+    # Google、境外 AI 与代理骨架优先拒绝 UDP/443（QUIC），强迫客户端立即回退 HTTP/2 over TCP；所有 DIRECT 流量保留原生 QUIC。
     - 'AND,((NETWORK,UDP),(DST-PORT,443),(RULE-SET,geosite-google)),REJECT'
+    - 'AND,((NETWORK,UDP),(DST-PORT,443),(RULE-SET,geosite-ai)),REJECT'
     - 'AND,((NETWORK,UDP),(DST-PORT,443),(RULE-SET,proxy-services)),REJECT'
     - 'RULE-SET,proxy-services,PROXY'
+    - 'RULE-SET,geosite-ai,PROXY'
     - 'RULE-SET,geosite-google,PROXY'
     - 'RULE-SET,wechat-services,DIRECT'
     - 'RULE-SET,steam-download,DIRECT'
@@ -609,12 +514,9 @@ rules:
     - 'RULE-SET,geosite-apple-cn,DIRECT'
     - 'RULE-SET,direct-services,DIRECT'
     - 'RULE-SET,geosite-cn,DIRECT'
-    - 'RULE-SET,geosite-geolocation-cn,DIRECT'
-    - 'RULE-SET,telegram-fallback,PROXY,no-resolve'
-    - 'RULE-SET,geoip-telegram,PROXY,no-resolve'
-    # LAN 已在前面按已有目标 IP 直连；CN GeoIP 兜底同样不触发解析。
-    # 未命中域名集合的未知域名不会仅为 GEOIP 判断额外解析，默认交给 MATCH,PROXY。
+    # 私网 IP 已在前面直连；CN GeoIP 兜底同样不触发额外 DNS 解析。
     - 'RULE-SET,geoip-cn,DIRECT,no-resolve'
-    # 所有 DIRECT 规则之后拦截兜底代理流量的 UDP/443（QUIC），强迫回退 HTTP/2 over TCP。
+    - 'RULE-SET,telegram-fallback,PROXY,no-resolve'
+    # 所有 DIRECT 规则与 Telegram IP 之后拦截全部兜底代理流量（含直连 Google IP）的 UDP/443（QUIC）。
     - 'AND,((NETWORK,UDP),(DST-PORT,443)),REJECT'
     - 'MATCH,PROXY'

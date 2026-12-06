@@ -129,6 +129,8 @@ for body_proto in cloudfront cloudflare reality-cloudflare; do
     assert_contains "${body_proto}: 管理套接字" "${body}" "admin unix/${CADDY_ADMIN_SOCKET}"
     assert_contains "${body_proto}: 关闭自动 HTTPS" "${body}" "auto_https off"
     assert_contains "${body_proto}: 只提供 h1/h2" "${body}" "protocols h1 h2"
+    assert_contains "${body_proto}: 关闭读体流空闲超时" "${body}" "read_body_idle -1s"
+    assert_contains "${body_proto}: 关闭写流空闲超时" "${body}" "write_idle -1s"
     assert_not_contains "${body_proto}: 不提供 h3" "${body}" "h3"
     assert_contains "${body_proto}: 绑定 0.0.0.0" "${body}" "bind 0.0.0.0"
     if [[ "${body_proto}" == "reality-cloudflare" ]]; then
@@ -942,6 +944,12 @@ export CADDY_BIN_ABSENT="${TMP_DIR}/absent/caddy"
     tampered_no_server="${TMP_DIR}/tampered-no-server"
     sed '/header -Server/d' "${ready_file}" >"${tampered_no_server}"
     validate_caddy_config "${tampered_no_server}" >/dev/null 2>&1 && exit 1
+    tampered_no_read_idle="${TMP_DIR}/tampered-no-read-idle"
+    sed '/read_body_idle -1s/d' "${ready_file}" >"${tampered_no_read_idle}"
+    validate_caddy_config "${tampered_no_read_idle}" >/dev/null 2>&1 && exit 1
+    tampered_no_write_idle="${TMP_DIR}/tampered-no-write-idle"
+    sed '/write_idle -1s/d' "${ready_file}" >"${tampered_no_write_idle}"
+    validate_caddy_config "${tampered_no_write_idle}" >/dev/null 2>&1 && exit 1
     tampered_health="${TMP_DIR}/tampered-health"
     awk '{print} /handle @easy_all_sub \{/ {print "\t\trespond /easy_all-health \"easy_all ok\" 200"}' \
         "${ready_file}" >"${tampered_health}"

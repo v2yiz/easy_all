@@ -127,13 +127,15 @@ assert_contains "模式 2 节点是 VLESS ws" "${out}/links.txt" 'type=ws'
 assert_not_contains "模式 2 节点不泄露源站密钥" "${out}/links.txt" '0123456789abcdef0123456789abcdef'
 assert_not_contains "模式 2 无 Reality 参数" "${out}/links.txt" 'security=reality'
 assert_contains "模式 2 Mihomo ws 节点" "${out}/nodes.yaml" 'network: ws'
+assert_not_contains "模式 2 不含固定大厂域" "${out}/nodes.yaml" 'myshopify.com'
+assert_not_contains "模式 2 Base64 不含固定大厂域" "${out}/links.txt" 'myshopify.com'
 assert_equal "模式 2 回源 HTTPS 端口为 443" "443" \
     "$(jq -r '.Origins.Items[0].CustomOriginConfig.HTTPSPort' "${out}/distribution.json")"
 assert_equal "模式 2 回源响应超时对齐官方上限" "120" \
     "$(jq -r '.Origins.Items[0].CustomOriginConfig.OriginReadTimeout' "${out}/distribution.json")"
 assert_equal "模式 2 回源保活超时" "120" \
     "$(jq -r '.Origins.Items[0].CustomOriginConfig.OriginKeepaliveTimeout' "${out}/distribution.json")"
-assert_equal "模式 2 PriceClass 限定为 PriceClass_100" "PriceClass_100" \
+assert_equal "模式 2 PriceClass 保持 PriceClass_All" "PriceClass_All" \
     "$(jq -r '.PriceClass' "${out}/distribution.json")"
 [[ ! -s "${out}/groups.yaml" ]] || fail "模式 2 不应生成额外代理组"
 assert_equal "模式 2 PROXY 成员只有 CDN 节点" $'        - "🇺🇸CF"' "$(<"${out}/names.yaml")"
@@ -166,8 +168,13 @@ assert_equal "模式 1 Base64 标记" $'type=xhttp\nmode=stream-up' "$(<"${out}/
 assert_equal "模式 1 Mihomo 标记" $'network: xhttp\nmode: stream-up' \
     "$(<"${out}/markers-mihomo.txt")"
 assert_contains "模式 1 订阅域名由节点域名派生" "${out}/links.txt" 'host=cf.example.com&'
-[[ ! -s "${out}/groups.yaml" ]] || fail "模式 1 不应生成额外代理组"
-assert_equal "模式 1 PROXY 成员只有 CDN 节点" $'        - "🇺🇸CF"' "$(<"${out}/names.yaml")"
+assert_contains "模式 1 生成隐藏均载组" "${out}/groups.yaml" 'type: load-balance'
+assert_contains "模式 1 均载组 strategy round-robin" "${out}/groups.yaml" 'strategy: round-robin'
+assert_contains "模式 1 均载组隐藏" "${out}/groups.yaml" 'hidden: true'
+assert_contains "模式 1 均载组包含 Shopify 固定域" "${out}/groups.yaml" '"🇺🇸CF-Shopify"'
+assert_contains "模式 1 Mihomo 节点含 Shopify 固定域" "${out}/nodes.yaml" 'server: "shops.myshopify.com"'
+assert_contains "模式 1 Mihomo 节点含 TimeIS 固定域" "${out}/nodes.yaml" 'server: "time.is"'
+assert_equal "模式 1 PROXY 成员为隐藏均载组" $'        - "🇺🇸CF"' "$(<"${out}/names.yaml")"
 
 # 节点名推荐默认值：必须在交互提示里出现（加载运行时库前由 Profile 赋值），
 # 否则会被 singbox-runtime.sh 的 Reality / VLESS-WS 兜底值覆盖。
@@ -315,10 +322,11 @@ if grep -Eq '/easy_all-health|easy_all ok' <<<"${camo_block}"; then
 fi
 assert_equal "模式 3 CloudFront 回源 HTTPS 端口为 443" "443" \
     "$(jq -r '.Origins.Items[0].CustomOriginConfig.HTTPSPort' "${out}/distribution.json")"
-assert_equal "模式 3 PriceClass 限定为 PriceClass_100" "PriceClass_100" \
+assert_equal "模式 3 PriceClass 保持 PriceClass_All" "PriceClass_All" \
     "$(jq -r '.PriceClass' "${out}/distribution.json")"
 assert_contains "模式 3 节点是 Reality" "${out}/links.txt" 'security=reality'
 assert_contains "模式 3 节点含 VLESS ws" "${out}/links.txt" 'type=ws'
+assert_not_contains "模式 3 不含固定大厂域" "${out}/nodes.yaml" 'myshopify.com'
 assert_not_contains "模式 3 节点不是 AnyTLS" "${out}/links.txt" 'anytls://'
 assert_contains "模式 3 Mihomo reality-opts" "${out}/nodes.yaml" 'reality-opts:'
 assert_contains "模式 3 Mihomo ws 节点" "${out}/nodes.yaml" 'network: ws'
@@ -437,8 +445,7 @@ mkdir -p "${m5_subs}/runtime" "${m5_subs}/out"
     VPS_PUBLIC_IPV4=203.0.113.10
     SUB_DOWNLOAD_NAME=EASY_ALL
     ALLOWED_TOKENS='{"owner":"token-abcdefgh"}'
-    SUBSCRIPTION_CONFIG=$(jq -cn --argjson t "${ALLOWED_TOKENS}" \
-        '{allowedTokens:$t,nodes:[],cdnEdgeAddress:"edge9.cloudflare.182682.xyz"}')
+    SUBSCRIPTION_CONFIG=$(jq -cn --argjson t "${ALLOWED_TOKENS}" '{allowedTokens:$t,nodes:[]}')
     CLOUDFLARE_ZONE_ID=zoneid
     DIRECT_DOMAIN=direct.example.com
     DIRECT_NODE_NAME="🇺🇸直连"
@@ -468,15 +475,22 @@ openssl base64 -d -A <"${m5_subs}/out/base64.txt" >"${m5_subs}/out/base64.decode
 assert_contains "模式 5 Base64 含 Reality 直连节点" "${m5_subs}/out/base64.decoded" \
     'security=reality'
 assert_contains "模式 5 Base64 含 XHTTP 节点" "${m5_subs}/out/base64.decoded" 'type=xhttp&'
-assert_contains "模式 5 Base64 使用 cdnEdgeAddress 连接" "${m5_subs}/out/base64.decoded" \
-    '@edge9.cloudflare.182682.xyz:443?'
+assert_contains "模式 5 Base64 含固定大厂域 Shopify" "${m5_subs}/out/base64.decoded" \
+    '@shops.myshopify.com:443?'
+assert_not_contains "模式 5 Base64 不含 182682 优选地址" "${m5_subs}/out/base64.decoded" \
+    'edge9.cloudflare.182682.xyz'
+assert_contains "模式 5 Base64 单 CDN 节点直连节点域名" "${m5_subs}/out/base64.decoded" \
+    '@cf.example.com:443?'
 assert_contains "模式 5 Base64 的 SNI 仍是节点域名" "${m5_subs}/out/base64.decoded" \
     '&sni=cf.example.com&'
 assert_contains "模式 5 Mihomo 含 XHTTP 节点" "${m5_subs}/out/mihomo.yaml" 'network: xhttp'
 assert_contains "模式 5 Mihomo 含 reality-opts" "${m5_subs}/out/mihomo.yaml" 'reality-opts:'
-assert_contains "模式 5 Mihomo 使用 cdnEdgeAddress" "${m5_subs}/out/mihomo.yaml" \
+assert_contains "模式 5 Mihomo 含隐藏均载组" "${m5_subs}/out/mihomo.yaml" 'type: load-balance'
+assert_contains "模式 5 Mihomo 含 6 个固定大厂域" "${m5_subs}/out/mihomo.yaml" \
+    'server: "shops.myshopify.com"'
+assert_not_contains "模式 5 Mihomo 不平铺单 CDN 节点" "${m5_subs}/out/mihomo.yaml" \
     'edge9.cloudflare.182682.xyz'
-assert_equal "模式 5 iOS 变体剥离嗅探段" "0" \
+assert_equal "模式 5 iOS 变体不含嗅探段" "0" \
     "$(grep -c '^sniffer:' "${m5_subs}/out/mihomo-ios.yaml" || true)"
 for artifact in "${m5_subs}"/out/*; do
     if grep -Fq -- '0123456789abcdef0123456789abcdef' "${artifact}"; then
@@ -500,8 +514,7 @@ mkdir -p "${m1_subs}/runtime" "${m1_subs}/out"
     VPS_PUBLIC_IPV4=203.0.113.10
     SUB_DOWNLOAD_NAME=EASY_ALL
     ALLOWED_TOKENS='{"owner":"token-abcdefgh"}'
-    SUBSCRIPTION_CONFIG=$(jq -cn --argjson t "${ALLOWED_TOKENS}" \
-        '{allowedTokens:$t,nodes:[],cdnEdgeAddress:"edge9.cloudflare.182682.xyz"}')
+    SUBSCRIPTION_CONFIG=$(jq -cn --argjson t "${ALLOWED_TOKENS}" '{allowedTokens:$t,nodes:[]}')
     CLOUDFLARE_ZONE_ID=zoneid
     CF_NODE_DOMAIN=cf.example.com
     CF_NODE_PREFIX="🇺🇸CF"
@@ -522,14 +535,43 @@ openssl base64 -d -A <"${m1_subs}/out/base64.txt" >"${m1_subs}/out/base64.decode
     || fail "模式 1 Base64 订阅无法解码"
 assert_contains "模式 1 Base64 含 XHTTP 节点" "${m1_subs}/out/base64.decoded" 'type=xhttp&'
 assert_contains "模式 1 Base64 含 stream-up" "${m1_subs}/out/base64.decoded" '&mode=stream-up&'
-assert_contains "模式 1 Base64 使用 cdnEdgeAddress 连接" "${m1_subs}/out/base64.decoded" \
-    '@edge9.cloudflare.182682.xyz:443?'
+assert_contains "模式 1 Base64 含固定大厂域 Shopify" "${m1_subs}/out/base64.decoded" \
+    '@shops.myshopify.com:443?'
+assert_not_contains "模式 1 Base64 不含 182682 优选地址" "${m1_subs}/out/base64.decoded" \
+    'edge9.cloudflare.182682.xyz'
+assert_contains "模式 1 Base64 单 CDN 节点直连节点域名" "${m1_subs}/out/base64.decoded" \
+    '@cf.example.com:443?'
 assert_contains "模式 1 Base64 的 SNI 仍是节点域名" "${m1_subs}/out/base64.decoded" \
     '&sni=cf.example.com&'
 assert_not_contains "模式 1 Base64 不含 Reality" "${m1_subs}/out/base64.decoded" 'security=reality'
 assert_contains "模式 1 Mihomo 含 XHTTP 节点" "${m1_subs}/out/mihomo.yaml" 'network: xhttp'
-assert_contains "模式 1 Mihomo 使用 cdnEdgeAddress" "${m1_subs}/out/mihomo.yaml" \
+assert_contains "模式 1 Mihomo 含隐藏均载组" "${m1_subs}/out/mihomo.yaml" 'type: load-balance'
+assert_contains "模式 1 Mihomo 含 6 个固定大厂域" "${m1_subs}/out/mihomo.yaml" \
+    'server: "shops.myshopify.com"'
+assert_not_contains "模式 1 Mihomo 不平铺单 CDN 节点" "${m1_subs}/out/mihomo.yaml" \
     'edge9.cloudflare.182682.xyz'
+
+# --- cdnEdgeAddress 只服务模式 2/3：模式 1/4/5 出现该字段直接拒绝 --------------
+pool_edge='{"allowedTokens":{"owner":"token-abcdefgh"},"nodes":[],"cdnEdgeAddress":"edge9.cloudflare.182682.xyz"}'
+pool_reject_dir="${TMP_DIR}/pool-edge-reject"
+mkdir -p "${pool_reject_dir}/runtime"
+pool_reject=$(
+    export RUNTIME_TMP="${pool_reject_dir}/runtime"
+    export EASY_ALL_STATE_DIR_OVERRIDE="${pool_reject_dir}/state"
+    export EASY_ALL_CERT_DIR_OVERRIDE="${pool_reject_dir}/certs"
+    export EASY_ALL_SUBSCRIPTION_DIR_OVERRIDE="${pool_reject_dir}/subs"
+    source "${ROOT_DIR}/profiles/cloudflare.sh"
+    CF_ZONE=example.com
+    CF_NODE_DOMAIN=cf.example.com
+    CF_NODE_PREFIX="US-CF"
+    VLESS_UUID=11111111-2222-4333-8444-555555555555
+    VLESS_PATH=/vless-0123456789ab
+    SUBSCRIPTION_MODE=deploy
+    cdn_derive_runtime_fields
+    cdn_apply_subscription_config "${pool_edge}" 2>&1
+) && fail "模式 1 必须拒绝 cdnEdgeAddress"
+[[ "${pool_reject}" == *cdnEdgeAddress* ]] || fail "模式 1 拒绝 cdnEdgeAddress 时应点名该字段：${pool_reject}"
+[[ "${pool_reject}" == *请删除该字段* ]] || fail "模式 1 拒绝 cdnEdgeAddress 时应给出处置建议：${pool_reject}"
 
 # --- 全四模式公共反指纹断言（WP1） -------------------------------------------
 for mode_out in cloudfront cloudflare reality-cloudfront reality-cloudflare \
@@ -538,6 +580,135 @@ for mode_out in cloudfront cloudflare reality-cloudfront reality-cloudflare \
     assert_contains "${mode_out} Caddy 去除 Server 响应头" "${out}/Caddyfile" 'header -Server'
     assert_not_contains "${mode_out} Caddy 禁止 /easy_all-health" "${out}/Caddyfile" '/easy_all-health'
     assert_not_contains "${mode_out} Caddy 禁止 easy_all ok 横幅" "${out}/Caddyfile" 'easy_all ok'
+done
+
+# --- cdnGroupName、固定域重名拦截、空节点名与 legacy BBR 专项测试 ------------
+# 1. cdnGroupName 渲染与校验（含 M5：模式 1 无直连入口允许取 "Reality"）
+cf_group_dir="${TMP_DIR}/cf-group-name"
+mkdir -p "${cf_group_dir}/runtime" "${cf_group_dir}/out"
+(
+    export RUNTIME_TMP="${cf_group_dir}/runtime"
+    export EASY_ALL_STATE_DIR_OVERRIDE="${cf_group_dir}/state"
+    export EASY_ALL_CERT_DIR_OVERRIDE="${cf_group_dir}/certs"
+    export EASY_ALL_SUBSCRIPTION_DIR_OVERRIDE="${cf_group_dir}/subs"
+    source "${ROOT_DIR}/profiles/cloudflare.sh"
+    CF_ZONE=example.com
+    CF_NODE_DOMAIN=cf.example.com
+    CF_NODE_PREFIX="🇺🇸CF"
+    VLESS_UUID=11111111-2222-4333-8444-555555555555
+    VLESS_PATH=/vless-0123456789ab
+    SUBSCRIPTION_MODE=deploy
+    cdn_derive_runtime_fields
+    # 模式 1 无直连入口：默认兜底 DIRECT_NODE_NAME=Reality 不得误拒 cdnGroupName="Reality"
+    cdn_apply_subscription_config '{"allowedTokens":{"owner":"token-abcdefgh"},"nodes":[],"cdnGroupName":"Reality"}' \
+        || fail "模式 1 无直连入口时 cdnGroupName=Reality 不应被误拒"
+    # 自定义均载组名写入隐藏组与 PROXY 列表
+    cdn_apply_subscription_config '{"allowedTokens":{"owner":"token-abcdefgh"},"nodes":[],"cdnGroupName":"美国CF-均载"}' \
+        || fail "合法 cdnGroupName 应通过校验"
+    build_mihomo_proxy_groups >"${cf_group_dir}/out/groups.yaml"
+    build_mihomo_proxy_names >"${cf_group_dir}/out/names.yaml"
+    # 冲突拦截：保留组名 / 内置固定大厂边缘节点名 / 聚合节点撞固定大厂边缘节点名
+    cdn_apply_subscription_config '{"allowedTokens":{"owner":"token-abcdefgh"},"nodes":[],"cdnGroupName":"PROXY"}' >/dev/null 2>&1 \
+        && fail "cdnGroupName=PROXY 必须被拒绝"
+    cdn_apply_subscription_config '{"allowedTokens":{"owner":"token-abcdefgh"},"nodes":[],"cdnGroupName":"🇺🇸CF-Shopify"}' >/dev/null 2>&1 \
+        && fail "cdnGroupName 与内置大厂边缘节点重名必须被拒绝"
+    cdn_apply_subscription_config '{"allowedTokens":{"owner":"token-abcdefgh"},"nodes":[{"type":"vless","name":"🇺🇸CF-Shopify","host":"a.example.com","port":443,"security":"reality","network":"tcp","uuid":"11111111-2222-4333-8444-555555555555","sni":"a.example.com","pbk":"q1w2e3r4t5y6u7i8o9p0asdfghjklzxcvbnm1234567","sid":"ab12cd34"}]}' >/dev/null 2>&1 \
+        && fail "聚合节点名与内置大厂边缘节点重名必须被拒绝"
+    # 空本机节点名必须被拦截（防止产出 "-Shopify" 畸形节点）
+    CF_NODE_PREFIX=""
+    cdn_validate_local_node_names >/dev/null 2>&1 \
+        && fail "空 CF_NODE_PREFIX 必须被 cdn_validate_local_node_names 拒绝"
+    exit 0
+) || fail "cdnGroupName / 固定域冲突 / 空节点名测试失败"
+assert_contains "自定义 cdnGroupName 写入均载组" "${cf_group_dir}/out/groups.yaml" '- name: "美国CF-均载"'
+assert_equal "自定义 cdnGroupName 写入 PROXY 成员" $'        - "美国CF-均载"' "$(<"${cf_group_dir}/out/names.yaml")"
+
+# 模式 4 有直连入口：cdnGroupName 不得与直连节点名重复，合法时同步写入 sing-box urltest 组名
+m4_group_dir="${TMP_DIR}/m4-group-name"
+mkdir -p "${m4_group_dir}/runtime" "${m4_group_dir}/out"
+(
+    export RUNTIME_TMP="${m4_group_dir}/runtime"
+    export EASY_ALL_STATE_DIR_OVERRIDE="${m4_group_dir}/state"
+    export EASY_ALL_CERT_DIR_OVERRIDE="${m4_group_dir}/certs"
+    export EASY_ALL_SUBSCRIPTION_DIR_OVERRIDE="${m4_group_dir}/subs"
+    source "${ROOT_DIR}/profiles/reality-cloudflare.sh"
+    CF_ZONE=example.com
+    DIRECT_DOMAIN=direct.example.com
+    DIRECT_NODE_NAME="🇺🇸直连"
+    CF_NODE_DOMAIN=cf.example.com
+    CF_NODE_PREFIX="🇺🇸CF"
+    VLESS_UUID=11111111-2222-4333-8444-555555555555
+    VLESS_PATH=/vless-0123456789ab
+    REALITY_PRIVATE_KEY=QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE
+    REALITY_PUBLIC_KEY=QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI
+    REALITY_SHORT_ID=0123456789abcdef
+    SUBSCRIPTION_MODE=deploy
+    cdn_derive_runtime_fields
+    cdn_apply_subscription_config '{"allowedTokens":{"owner":"token-abcdefgh"},"nodes":[],"cdnGroupName":"🇺🇸直连"}' >/dev/null 2>&1 \
+        && fail "模式 4 cdnGroupName 与直连节点重名必须被拒绝"
+    cdn_apply_subscription_config '{"allowedTokens":{"owner":"token-abcdefgh"},"nodes":[],"cdnGroupName":"橙云均载"}' \
+        || fail "模式 4 合法 cdnGroupName 应通过"
+    render_singbox_subscription_files "${m4_group_dir}/out"
+) || fail "模式 4 cdnGroupName 测试失败"
+assert_equal "模式 4 sing-box urltest 组采用 cdnGroupName" '"橙云均载"' \
+    "$(jq -c '.outbounds[] | select(.type == "urltest") | .tag' "${m4_group_dir}/out/singbox.json")"
+
+# 2. legacy_bbr_sysctl_conflict：按 sysctl --system 的顺序取最终生效值，只报真正的冲突。
+bbr_dir="${TMP_DIR}/legacy-bbr"
+mkdir -p "${bbr_dir}/sysctl.d"
+bbr_warn() { # stdout 为告警内容；空表示无冲突
+    STATE_DIR="${bbr_dir}/state" \
+    LEGACY_SYSCTL_CONF_OVERRIDE="${bbr_dir}/sysctl.conf" \
+    LEGACY_SYSCTL_DIR_OVERRIDE="${bbr_dir}/sysctl.d" \
+    TCP_SYSCTL_CONF_OVERRIDE="${bbr_dir}/sysctl.d/99-easy_all-tcp.conf" \
+        bash -c '
+            set -Eeuo pipefail
+            source "$1/lib/log.sh"
+            source "$1/lib/tcp-tuning.sh"
+            warn_legacy_bbr_sysctl_conflict
+        ' _ "${ROOT_DIR}" 2>&1
+}
+bbr_reset() {
+    rm -f "${bbr_dir}/sysctl.conf" "${bbr_dir}"/sysctl.d/*.conf
+    printf 'net.ipv4.tcp_congestion_control = bbr\n' >"${bbr_dir}/sysctl.d/99-easy_all-tcp.conf"
+}
+
+# 2a. 早期文件写 bbr，但 /etc/sysctl.conf 最后写回 cubic → 最终生效值不是 bbr，不得告警。
+bbr_reset
+printf 'net.ipv4.tcp_congestion_control = bbr\n' >"${bbr_dir}/sysctl.d/20-legacy.conf"
+printf 'net.ipv4.tcp_congestion_control = cubic\n' >"${bbr_dir}/sysctl.conf"
+bbr_out=$(bbr_warn) || fail "legacy BBR 检测执行失败"
+[[ -z "${bbr_out}" ]] || fail "后续文件覆盖成 cubic 时不得告警：${bbr_out}"
+
+# 2b. 同一文件内先 bbr 后 cubic（末次赋值生效），且本工具自身文件永不参与判定 → 不得告警。
+bbr_reset
+printf 'net.ipv4.tcp_congestion_control = bbr\nnet.ipv4.tcp_congestion_control = cubic\n' \
+    >"${bbr_dir}/sysctl.d/10-overridden.conf"
+printf 'net.ipv4.tcp_congestion_control = cubic\n' >"${bbr_dir}/sysctl.conf"
+bbr_out=$(bbr_warn) || fail "legacy BBR 检测执行失败"
+[[ -z "${bbr_out}" ]] || fail "同文件后写 cubic 时不得告警：${bbr_out}"
+
+# 2c. 真冲突：/etc/sysctl.conf 最后写入带引号与行内注释的 bbr → 告警只点名该文件。
+bbr_reset
+printf 'net.ipv4.tcp_congestion_control = "bbr" # old script\n' >"${bbr_dir}/sysctl.conf"
+bbr_out=$(bbr_warn) || fail "legacy BBR 检测执行失败"
+[[ "${bbr_out}" == *"${bbr_dir}/sysctl.conf"* ]] || fail "告警应包含最终生效文件：${bbr_out}"
+[[ "${bbr_out}" != *"99-easy_all-tcp.conf"* ]] || fail "本工具自身的 sysctl 文件不应告警：${bbr_out}"
+[[ "${bbr_out}" != *"10-overridden.conf"* ]] || fail "未最终生效的旧文件不应出现：${bbr_out}"
+
+# 2d. /etc/sysctl.conf 没有该键时，sysctl.d 里的 bbr 就是最终生效值 → 告警点名该文件。
+bbr_reset
+printf 'net.ipv4.tcp_congestion_control=bbr\n' >"${bbr_dir}/sysctl.d/20-legacy.conf"
+bbr_out=$(bbr_warn) || fail "legacy BBR 检测执行失败"
+[[ "${bbr_out}" == *"20-legacy.conf"* ]] || fail "sysctl.d 中的最终 bbr 必须告警：${bbr_out}"
+
+# 3. edit-sub 本地节点名更新与统一校验
+for mode_lib in lib/cloudflare-mode.sh lib/reality-cloudflare-mode.sh lib/cloudfront-mode.sh; do
+    update_body=$(awk '/^update_subscription\(\) \{/,/^\}/' "${ROOT_DIR}/${mode_lib}")
+    grep -Fq 'cdn_validate_local_node_names' <<<"${update_body}" \
+        || fail "${mode_lib} 的 update_subscription 缺少 cdn_validate_local_node_names"
+    grep -Fq 'chosen_cf_name' <<<"${update_body}" \
+        || fail "${mode_lib} 的 update_subscription 缺少本地 CDN 节点名修改"
 done
 
 printf 'ok - 全部模式渲染测试通过\n'

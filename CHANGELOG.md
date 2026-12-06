@@ -1,3 +1,29 @@
+## 5.11.0 更新说明（2026-12-06）
+
+### Cloudflare 固定大厂域均载池、模板精简与 CloudFront 回调
+
+- **Cloudflare 全模式（模式 1 / 4 / 5）切换为 6 域固定大厂边缘池 + 隐藏均载组**（`lib/cloudflare-mode.sh`、`lib/reality-cloudflare-mode.sh`、`lib/xray-runtime.sh`、`lib/singbox-runtime.sh`、`lib/singbox-subscription.sh`、`lib/local-aggregation.sh`、`lib/runtime-core.sh`、`lib/profile-common.sh`）：
+  - 内置 6 个固定大厂 Cloudflare 边缘域名（`shops.myshopify.com`、`www.notion.so`、`www.visa.com.sg`、`www.canva.com`、`www.digitalocean.com`、`time.is`），TLS SNI 与传输 `Host` 仍锁定节点域名。
+  - Mihomo 订阅生成隐藏均载组（`type: load-balance`、`strategy: round-robin`、`hidden: true`），默认组名复用 `CF_NODE_PREFIX`，可通过订阅 JSON 顶层可选字段 `cdnGroupName` 自定义；模式 4 的 sing-box JSON 订阅同步生成 `urltest` 分组；Base64 订阅平铺「主节点 + 6 个固定大厂域节点」。
+  - 安装与 `edit-sub` 不再为模式 1 / 4 / 5 提示 `CDN 优选前缀`（`*.cloudflare.182682.xyz` 停用），且配置里出现 `cdnEdgeAddress` 会被直接拒绝并提示删除（不再静默改写），避免 Base64 首节点停留在失效旧域；`apply_cdn_edge_prefix` / `collect_cdn_edge_address` 对非预期 `PROTOCOL` 保持白名单校验并显式报错。
+  - 统一 `CF_NODE_PREFIX` 提示为「`CDN 节点名（兼默认均载组名）`」，加固 `cdnGroupName`、聚合节点与固定大厂域节点名及空本机节点名的重名/空值拦截，修复模式 1 无直连入口时误拒 `cdnGroupName="Reality"` 的问题。
+- **CloudFront（模式 2 / 3）恢复 `PriceClass_All`，继续保留 `*.cloudfront.182682.xyz` 优选域名**（`lib/cloudfront-mode.sh`、`README.md`、`docs/technical-reference.md`）：
+  - 移除 `5.10.3` 引入的 `PriceClass_100` 限制，分发策略恢复为 `PriceClass_All`；模式 2 / 3 安装与 `edit-sub` 继续保留 `cdnEdgeAddress`（`*.cloudfront.182682.xyz`）优选连接地址。
+- **精简 XHTTP 客户端额外参数并修复 Caddy 流式空闲超时**（`lib/xray-runtime.sh`、`lib/caddy-runtime.sh`、`scripts/verify-live.sh`）：
+  - 模式 1 / 5 的 XHTTP 客户端订阅与 live 校验夹具移除 `xmux` / `reuse-settings`、`noGRPCHeader: false`、`uplinkHTTPMethod: "POST"`，避免强制干预客户端连接复用。
+  - Caddy 全局选项新增 `servers.timeouts`（`read_body_idle -1s`、`write_idle -1s`），防止长连接流式代理被空闲读/写超时中断。
+- **对齐默认 Mihomo 模板与跨客户端分流顺序**（`templates/mihomo.yaml`、`templates/mihomo-common.yaml`、`templates/mihomo-classic.yaml`、`templates/singbox.json`）：
+  - 默认模板 `templates/mihomo.yaml` 面向低内存客户端精简：关闭 `sniffer`、`tcp-concurrent: false`、`store-fake-ip: false`、`udp-timeout: 30`，用内联 `private-ip` 替代 `GEOIP,LAN`，补充 `geosite-ai` MRS、运营商一键登录与国内 SDK/AI 直连域名，并将 6 个远程 MRS 更新周期调整为 7 天。
+  - 修正 `templates/mihomo.yaml` 中 `telegram-fallback` 被置于兜底 `UDP/443 REJECT` 之后的顺序问题，与 `templates/singbox.json` 及文档保持一致。
+- **运维体验与 Skyline 兼容性加固**（`lib/cloudflare-mode.sh`、`lib/reality-cloudflare-mode.sh`、`lib/cloudfront-mode.sh`、`lib/tcp-tuning.sh`）：
+  - `easy_all edit-sub` 支持原地交互式修改本机节点名（`DIRECT_NODE_NAME` / `CF_NODE_PREFIX`）并即时重新校验与渲染订阅，无需卸载重装。
+  - Skyline Speeder 应用前新增遗留 BBR sysctl 冲突检测：按 `sysctl --system` 的加载顺序扫描 `/etc/sysctl.d`、`/run/sysctl.d`、`/usr/local/lib/sysctl.d`、`/usr/lib/sysctl.d`、`/lib/sysctl.d` 与 `/etc/sysctl.conf`（后者最后应用），排除本工具自身配置，按最终生效值判定并剥离引号与行内注释；只有最终值仍是 `bbr` 才在 `sysctl -p` 之前告警点名该文件，避免「后面已被改回」的历史行误报。
+- **测试与文档校准**（`test/`、`README.md`、`docs/`）：
+  - 更新 `test/test_cloud_safety.sh`、`test/test_modes_render.sh`、`test/test_mihomo_template_lint.sh`、`test/test_singbox_subscription.sh`、`test/test_caddy_render.sh`、`test/test_xray_render.sh`，补齐 `cdnGroupName`、固定域重名、空节点名、模式 1/4/5 拒绝 `cdnEdgeAddress`、CloudFront 产物不含固定大厂域、legacy BBR 最终生效值判定、`mihomo-classic.yaml` iOS 剥离直测与 `telegram-fallback` 规则顺序断言，并同步校准全套文档。
+  - Mihomo 模板内核校验不再整段删除 `# EASY_ALL_PROXY_GROUP` 占位：校验时注入与运行时同形的隐藏 `load-balance` 组，并让 `PROXY` 前置引用该组，使 `hidden`/`lazy`/`interval`/`url` 组合与「引用后置分组」也过一遍真实内核。
+
+---
+
 ## 5.10.3 更新说明（2026-12-02）
 
 ### 成本优化与文档完善

@@ -1,6 +1,6 @@
 # easy_all
 
-当前版本：[5.10.3](CHANGELOG.md#5103-更新说明2026-12-02)
+当前版本：[5.11.0](CHANGELOG.md#5110-更新说明2026-12-06)
 
 `easy_all` 是专为全新 **Debian 12/13 及 Ubuntu 22.04/24.04/26.04 LTS**（amd64 / arm64）设计的单节点代理一键安装工具。通过交互引导一键部署节点核心（sing-box / Xray）、Caddy 订阅分发、UFW 防火墙、Fail2ban 与 Skyline Speeder TCP 加速（基于 Zabbly 6.12+ LTS 内核）。
 
@@ -75,7 +75,7 @@ $\textcolor{red}{\textbf{线路好+无可用信用卡，选模式 5(纯Xray)}}$<
 > [!WARNING]
 > **Cloudflare 提供免费套餐，但官方规则限制通过 CDN 代理翻墙流量，模式 1、4、5 存在潜在封禁风险，请自行评估使用。**
 >
-> **模式 2 与 3 使用 CloudFront。注册 AWS 账号时需要绑定信用卡；分发已限定 `PriceClass_100`（仅北美、欧洲与以色列边缘节点），超出每月 1 TB 出站免费额度或产生回源上行流量（`Data Transfer Out to Origin`，约 `$0.02/GB`）均会产生费用。**
+> **模式 2 与 3 使用 CloudFront。注册 AWS 账号时需要绑定信用卡；分发采用全局边缘（`PriceClass_All`），超出每月 1 TB 出站免费额度或产生回源上行流量（`Data Transfer Out to Origin`）均会产生费用。**
 >
 > **Cloudflare注册简单，CloudFront更稳定，晚高峰效果好。**
 
@@ -91,7 +91,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/v2yiz/easy_all/main/bootstra
 
 按交互提示完成配置：
 1. **选择模式**：输入 `1`–`5`。
-2. **填写参数**：输入域名、Cloudflare Token、订阅配置及 `CDN 优选前缀`（直接回车采用默认值；模式 2/3 另需 AWS 密钥）。
+2. **填写参数**：输入域名、Cloudflare Token 与订阅配置（直接回车采用默认值；模式 2/3 另需 AWS 密钥及 CloudFront `CDN 优选前缀`，模式 1/4/5 内置 6 个固定大厂域隐藏均载组，无需填写优选前缀）。
 3. **全自动部署**：自动完成 Swap、TCP 加速、证书签发、云端配置下发与可用性验收。
 
 > [!CAUTION]
@@ -133,7 +133,7 @@ sudo easy_all subscription
 | `easy_all show` | 打印节点详细参数、VLESS 链接与客户端配置片段 |
 | `easy_all apply` | **纯本机重建**：刷新服务配置与订阅产物（不请求云端 API） |
 | `easy_all apply-cloud` | **同步云端资源**：重新收敛 DNS、证书、CloudFront 分发、Origin Rule 或 Transform Rule |
-| `easy_all edit-sub` | 交互式管理用户 Token、外部聚合节点与 `cdnEdgeAddress` 优选地址 |
+| `easy_all edit-sub` | 交互式修改本机节点名、用户 Token、外部聚合节点，以及 `cdnGroupName`（模式 1/4/5）或 `cdnEdgeAddress`（模式 2/3） |
 | `easy_all renew-cert` | 重新签发或轮换当前模式的 TLS 证书 |
 | `easy_all hellogfw` | （仅模式 3/4/5）分析直连 TCP 443 主动探测日志；`hellogfw -h` 免 root<br>示例：`easy_all hellogfw --since "7 days ago" --my-ip 203.0.113.10`（未传 `--my-ip` 时结果可能包含自用客户端 IP） |
 | `easy_all cdn-traffic-sync` | （仅模式 2/3）手动采样 CDN 流量并同步熔断状态 |

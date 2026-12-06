@@ -32,16 +32,16 @@
 
 ## 3. 各客户端注意事项
 
-- **模式 1（纯 CloudFlare，Xray 核心）**：只有一个橙云 XHTTP 节点（`type=xhttp&mode=stream-up&alpn=h2`，Mihomo 侧 `network: xhttp`）。需要 Cloudflare Zone 已开启 **Network → gRPC**；若订阅能下载但节点连不上，先确认该开关与 Zone 的 `Full (strict)`。`cdnEdgeAddress` 只替换连接地址，SNI 与 XHTTP `host` 仍是节点域名。
-- **模式 3/4（VLESS Reality 直连 + CloudFront / CloudFlare）**：订阅同时下发两个本机节点——Reality 直连（`flow=xtls-rprx-vision` + `public-key` / `short-id`）与 CDN 节点（模式 3 为 CloudFront VLESS-WS，模式 4 为橙云 VLESS HTTPUpgrade）。Reality 节点在 Mihomo 侧**不写** `support-x25519mlkem768`（保持经典 X25519，与服务端 sing-box 1.14.4 握手一致）；sing-box 官方客户端使用自带的 Reality 实现，无需额外开关。**时钟同步要求**：服务端已开启 `max_time_difference: 2m` 抗重放校验，客户端设备必须开启系统自动校时；若本机与服务端时钟偏差超过 2 分钟，握手会静默回落到伪装站导致直连失败。直连不可用时可先切到 CDN 节点。
-- **模式 5（VLESS Reality 直连 + 橙云 VLESS XHTTP，Xray 核心）**：订阅同时下发 Reality 直连节点与橙云 XHTTP 节点。Reality 侧需要客户端设备开启自动校时（服务端 `maxTimeDiff` 为 120000 ms）。服务端 Xray 默认追踪最新官方 Release（≥ 26.9.8），Mihomo 节点会写 `support-x25519mlkem768: true`；用更早版本服务端渲染时会改为链接追加 `mlkem=0` 且不写该开关。`cdnEdgeAddress` 只替换连接地址，SNI 与 XHTTP `host` 仍是节点域名，**不要**把 SNI 改成优选域名。
+- **模式 1（纯 CloudFlare，Xray 核心）**：橙云 XHTTP 节点（`type=xhttp&mode=stream-up&alpn=h2`，Mihomo 侧 `network: xhttp`）内置 6 个固定大厂 Cloudflare 边缘域名（`shops.myshopify.com`、`www.notion.so`、`www.visa.com.sg`、`www.canva.com`、`www.digitalocean.com`、`time.is`），Mihomo 侧聚合为隐藏均载组（`type: load-balance`、`strategy: round-robin`，默认组名同 CDN 节点名，可用 `cdnGroupName` 自定义），Base64 侧平铺主节点与 6 个固定域节点；TLS SNI 与 XHTTP `host` 仍是节点域名。需要 Cloudflare Zone 已开启 **Network → gRPC** 与 `Full (strict)`。
+- **模式 3/4（VLESS Reality 直连 + CloudFront / CloudFlare）**：订阅同时下发 Reality 直连（`flow=xtls-rprx-vision` + `public-key` / `short-id`）与 CDN 链路——模式 3 为 CloudFront VLESS-WS 单节点（支持 `cdnEdgeAddress` 优选连接地址）；模式 4 为橙云 VLESS HTTPUpgrade，使用 6 个固定大厂域边缘池（Mihomo 侧为隐藏 `load-balance` 均载组，sing-box 侧为 `urltest` 分组，Base64 侧平铺主节点与 6 个固定域节点）。Reality 节点在 Mihomo 侧**不写** `support-x25519mlkem768`（保持经典 X25519，与服务端 sing-box 1.14.4 握手一致）；sing-box 官方客户端使用自带的 Reality 实现，无需额外开关。**时钟同步要求**：服务端已开启 `max_time_difference: 2m` 抗重放校验，客户端设备必须开启系统自动校时；若本机与服务端时钟偏差超过 2 分钟，握手会静默回落到伪装站导致直连失败。直连不可用时可先切到 CDN 节点/均载组。
+- **模式 5（VLESS Reality 直连 + 橙云 VLESS XHTTP，Xray 核心）**：订阅同时下发 Reality 直连节点与橙云 XHTTP 6 域固定大厂边缘池（Mihomo 侧隐藏 `load-balance` 均载组，Base64 侧平铺主节点与 6 个固定域节点；TLS SNI 与 XHTTP `host` 仍是节点域名）。Reality 侧需要客户端设备开启自动校时（服务端 `maxTimeDiff` 为 120000 ms）。服务端 Xray 默认追踪最新官方 Release（≥ 26.9.8），Mihomo 节点会写 `support-x25519mlkem768: true`；用更早版本服务端渲染时会改为链接追加 `mlkem=0` 且不写该开关。
 - **模式 1/5 的客户端要求**：CDN 节点是 XHTTP（HTTP/2 `stream-up`），请使用支持 XHTTP 的客户端（FlClash / Mihomo ≥ 1.19.9、Stash、Shadowrocket ≥ 2.2.x、v2rayN/v2rayNG 新版本）。sing-box 官方客户端不支持 XHTTP，且这两个模式不生成 sing-box JSON 订阅。
 - **sing-box 官方客户端（SFA / SFI / SFM / SFT / SFW / SFL）**：
   - 内核必须 **≥ 1.14.0**（旧版本会报错无法启动）。
   - 首次启动需联网拉取内置规则集；官方 sing-box 不支持的协议（如 `xhttp`、`mieru`）会在生成订阅时自动跳过。
 - **iOS 客户端**：
   - 使用 `Shadowrocket（小火箭）` 仅获取节点列表（不包含服务端下发的分流规则），需在客户端内选好分流规则/配置（通常保持默认即可）。
-  - 使用 `Clash Mi` 获取 Mihomo 订阅时（或链接追加 `&os=ios`）会自动精简嗅探配置并关闭 `tcp-concurrent`（并发建连占内存更多），降低后台内存占用。
+  - 默认 Mihomo 模板（`mihomo.yaml`）已在全平台关闭 `sniffer` 与 `tcp-concurrent: false` 以适配 iOS 50 MiB 内存上限；若切换为 `mihomo-common.yaml` / `mihomo-classic.yaml`，使用 `Clash Mi` 或追加 `&os=ios` 时仍会自动剥离嗅探段并关闭 `tcp-concurrent`。
 - **Android Google FCM 推送**：
   - 若前台正常但后台收不到推送，请在系统与客户端中：① 关闭“允许绕过 VPN”，确保 Google Play 服务走代理；② 允许代理客户端与 Google Play 服务无限制后台运行；③ 重启设备清理旧 DNS 缓存。
 

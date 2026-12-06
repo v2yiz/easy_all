@@ -65,32 +65,57 @@ singbox_aggregation_outbounds_json() {
 }
 
 singbox_client_local_outbounds_json() {
-    local outbounds='[]'
+    local outbounds='[]' entry suffix domain
     if singbox_protocol_has_reality; then
         outbounds=$(jq -cn --argjson list "${outbounds}" \
             --argjson node "$(build_singbox_reality_outbound)" '$list + [$node]')
     fi
     if runtime_has_cdn_entry; then
-        outbounds=$(jq -cn --argjson list "${outbounds}" \
-            --argjson node "$(build_singbox_ws_outbound)" '$list + [$node]')
+        if cloudflare_uses_fixed_edge_pool; then
+            for entry in "${CLOUDFLARE_FIXED_EDGE_ENDPOINTS[@]}"; do
+                suffix=${entry%%|*}
+                domain=${entry#*|*}
+                outbounds=$(jq -cn --argjson list "${outbounds}" \
+                    --argjson node "$(build_singbox_ws_outbound "${domain}" "${CF_NODE_PREFIX}-${suffix}")" \
+                    '$list + [$node]')
+            done
+        else
+            outbounds=$(jq -cn --argjson list "${outbounds}" \
+                --argjson node "$(build_singbox_ws_outbound)" '$list + [$node]')
+        fi
     fi
     printf '%s\n' "${outbounds}"
 }
 
 # 本机节点 → 受支持的聚合节点；策略组成员只从最终 outbound 生成，避免悬空引用。
 singbox_client_outbounds_json() {
-    local local_outbounds supported members
+    local local_outbounds supported members cdn_group_json='[]' group_name fixed_tags
     local_outbounds=$(singbox_client_local_outbounds_json)
     supported=$(aggregation_included_nodes | singbox_aggregation_partition_json \
         | jq -c '.supported' | singbox_aggregation_outbounds_json)
-    members=$(jq -c '[.[].tag]' <<<"${local_outbounds}")
+    if runtime_has_cdn_entry && cloudflare_uses_fixed_edge_pool; then
+        group_name=$(cloudflare_cdn_group_name)
+        fixed_tags=$(cloudflare_fixed_edge_names_json)
+        cdn_group_json=$(jq -cn --arg tag "${group_name}" --argjson members "${fixed_tags}" '
+            [{type: "urltest", tag: $tag, outbounds: $members,
+              url: "https://www.gstatic.com/generate_204", interval: "5m"}]')
+        if singbox_protocol_has_reality; then
+            members=$(jq -cn --arg direct "${DIRECT_NODE_NAME}" --arg group "${group_name}" \
+                '[$direct, $group]')
+        else
+            members=$(jq -cn --arg group "${group_name}" '[$group]')
+        fi
+    else
+        members=$(jq -c '[.[].tag]' <<<"${local_outbounds}")
+    fi
     members=$(jq -cn --argjson members "${members}" \
         --argjson extra "$(jq -c '[.[].tag]' <<<"${supported}")" '$members + $extra')
     # DIRECT 直连的域名解析必须走本地解析：route.default_domain_resolver 是节点引导解析器，
     # 而 sing-box 的传输级解析不经过 dns.rules，用引导解析器查局域网域名只会得到 NXDOMAIN。
-    jq -cn --argjson members "${members}" --argjson local "${local_outbounds}" \
-        --argjson supported "${supported}" '
+    jq -cn --argjson members "${members}" --argjson cdn_group "${cdn_group_json}" \
+        --argjson local "${local_outbounds}" --argjson supported "${supported}" '
         [{type: "selector", tag: "PROXY", outbounds: $members, default: $members[0]}]
+        + $cdn_group
         + [{type: "direct", tag: "DIRECT", domain_resolver: "dns-local"}]
         + $local + $supported'
 }

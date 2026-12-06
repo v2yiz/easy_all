@@ -6,8 +6,8 @@
 # 依赖调用方提供 log.sh 的 die/warn/info/fail，以及模式字段：
 # PROTOCOL、DIRECT_DOMAIN、DIRECT_NODE_NAME、VLESS_UUID、VLESS_PATH、
 # REALITY_PRIVATE_KEY、REALITY_PUBLIC_KEY、REALITY_SHORT_ID、
-# CF_NODE_DOMAIN、CF_NODE_PREFIX。CF_EDGE_ADDRESS 可选：非空时只替换橙云节点的连接地址，
-# SNI 与 XHTTP host 仍是 CF_NODE_DOMAIN（订阅配置里的 cdnEdgeAddress）。
+# CF_NODE_DOMAIN、CF_NODE_PREFIX。CF_EDGE_ADDRESS 只供 CloudFront 模式直调时生效：模式 1/5 已内置
+# 6 个固定大厂边缘域且不写 cdnEdgeAddress，此处恒为空，未传 server 时回落节点域名。
 # 路径与核心路径可用环境变量覆盖（测试隔离）。
 #
 # 本库独立实现私网阻断清单：模式 5 不调用 lib/singbox-runtime.sh 的任何函数，
@@ -375,41 +375,28 @@ build_mihomo_xray_reality_node() {
         (if $pq == "true" then "      support-x25519mlkem768: true\n" else "" end)'
 }
 
-# 客户端 xmux 与上行参数：与 render_xray_config 的 xhttpSettings.extra 配对。
-xray_xhttp_extra_json() {
-    jq -cn '{
-        uplinkHTTPMethod: "POST",
-        noGRPCHeader: false,
-        xmux: {
-          maxConnections: 4,
-          cMaxReuseTimes: 0,
-          hMaxRequestTimes: "300-600",
-          hMaxReusableSecs: "900-1800",
-          hKeepAlivePeriod: 0
-        }
-    }'
-}
-
-# 连接地址可用 cdnEdgeAddress 换成优选域名；SNI 与 XHTTP host 仍是 CF_NODE_DOMAIN。
+# 连接地址可用 server_override 或 cdnEdgeAddress 换成优选域名；SNI 与 XHTTP host 仍是 CF_NODE_DOMAIN。
 build_xray_xhttp_link() {
     [[ -n "${CF_NODE_DOMAIN:-}" ]] || die "缺少 CF_NODE_DOMAIN，无法生成 XHTTP 节点链接"
     [[ -n "${VLESS_UUID:-}" ]] || die "缺少 VLESS_UUID，无法生成 XHTTP 节点链接"
     [[ -n "${VLESS_PATH:-}" ]] || die "缺少 VLESS_PATH，无法生成 XHTTP 节点链接"
-    local server=${CF_EDGE_ADDRESS:-${CF_NODE_DOMAIN}} host encoded_host encoded_extra
-    host=${CF_NODE_DOMAIN}
+    local server=${1:-${CF_EDGE_ADDRESS:-${CF_NODE_DOMAIN}}}
+    local name=${2:-${CF_NODE_PREFIX}}
+    local host=${CF_NODE_DOMAIN} encoded_host
     encoded_host=$(xray_uri_encode "${host}")
-    encoded_extra=$(xray_uri_encode "$(xray_xhttp_extra_json)")
-    printf 'vless://%s@%s:443?encryption=none&security=tls&type=xhttp&sni=%s&fp=chrome&alpn=h2&host=%s&path=%s&mode=stream-up&extra=%s&packetEncoding=xudp#%s' \
+    printf 'vless://%s@%s:443?encryption=none&security=tls&type=xhttp&sni=%s&fp=chrome&alpn=h2&host=%s&path=%s&mode=stream-up&packetEncoding=xudp#%s' \
         "${VLESS_UUID}" "${server}" "${encoded_host}" "${encoded_host}" \
-        "$(xray_uri_encode "${VLESS_PATH}")" "${encoded_extra}" \
-        "$(xray_uri_encode "${CF_NODE_PREFIX}")"
+        "$(xray_uri_encode "${VLESS_PATH}")" \
+        "$(xray_uri_encode "${name}")"
 }
 
 build_mihomo_xray_xhttp_node() {
     [[ -n "${CF_NODE_DOMAIN:-}" ]] || die "缺少 CF_NODE_DOMAIN，无法生成 XHTTP 节点"
     [[ -n "${VLESS_UUID:-}" ]] || die "缺少 VLESS_UUID，无法生成 XHTTP 节点"
     [[ -n "${VLESS_PATH:-}" ]] || die "缺少 VLESS_PATH，无法生成 XHTTP 节点"
-    jq -nr --arg name "${CF_NODE_PREFIX}" --arg server "${CF_EDGE_ADDRESS:-${CF_NODE_DOMAIN}}" \
+    local server=${1:-${CF_EDGE_ADDRESS:-${CF_NODE_DOMAIN}}}
+    local name=${2:-${CF_NODE_PREFIX}}
+    jq -nr --arg name "${name}" --arg server "${server}" \
         --arg host "${CF_NODE_DOMAIN}" --arg uuid "${VLESS_UUID}" --arg path "${VLESS_PATH}" '
         "  - name: \($name|@json)\n    type: vless\n    server: \($server|@json)\n    port: 443\n" +
         "    uuid: \($uuid|@json)\n    network: xhttp\n    tls: true\n    udp: true\n" +
@@ -417,9 +404,5 @@ build_mihomo_xray_xhttp_node() {
         "    client-fingerprint: chrome\n    packet-encoding: xudp\n    ip-version: ipv4\n" +
         "    alpn:\n      - h2\n" +
         "    xhttp-opts:\n      host: \($host|@json)\n      path: \($path|@json)\n" +
-        "      mode: stream-up\n      no-grpc-header: false\n" +
-        "      uplink-http-method: POST\n      reuse-settings:\n" +
-        "        max-connections: 4\n        c-max-reuse-times: 0\n" +
-        "        h-max-request-times: \"300-600\"\n        h-max-reusable-secs: \"900-1800\"\n" +
-        "        h-keep-alive-period: 0\n"'
+        "      mode: stream-up\n"'
 }

@@ -527,6 +527,68 @@ ensure_zabbly_kernel() {
     fi
 }
 
+# 按 sysctl --system 的加载顺序列出候选文件：/etc/sysctl.d → /run/sysctl.d →
+# /usr/local/lib/sysctl.d → /usr/lib/sysctl.d → /lib/sysctl.d → /etc/sysctl.conf（最后应用）。
+# 本工具自己的调优文件不在候选内。
+legacy_sysctl_files() {
+    local dir file main
+    local -a dirs=()
+    if [[ -n "${LEGACY_SYSCTL_DIR_OVERRIDE+x}" ]]; then
+        [[ -n "${LEGACY_SYSCTL_DIR_OVERRIDE}" ]] \
+            && IFS=: read -r -a dirs <<<"${LEGACY_SYSCTL_DIR_OVERRIDE}"
+    elif [[ -z "${LEGACY_SYSCTL_CONF_OVERRIDE+x}" ]]; then
+        dirs=(/etc/sysctl.d /run/sysctl.d /usr/local/lib/sysctl.d /usr/lib/sysctl.d /lib/sysctl.d)
+    fi
+    for dir in "${dirs[@]}"; do
+        [[ -n "${dir}" && -d "${dir}" ]] || continue
+        for file in "${dir}"/*.conf; do
+            [[ -f "${file}" && -r "${file}" ]] || continue
+            [[ "${file}" == "${TCP_SYSCTL_CONF}" ]] && continue
+            printf '%s\n' "${file}"
+        done
+    done
+    main=${LEGACY_SYSCTL_CONF_OVERRIDE:-/etc/sysctl.conf}
+    if [[ -n "${main}" && -f "${main}" && -r "${main}" && "${main}" != "${TCP_SYSCTL_CONF}" ]]; then
+        printf '%s\n' "${main}"
+    fi
+    return 0
+}
+
+# 只认最终生效值：sysctl --system 最后应用 /etc/sysctl.conf，因此后面被别的文件改回
+# cubic/skyline_cc 的历史 bbr 行不构成冲突。同一文件内按最后一次赋值解析，剥离引号与行内注释。
+legacy_bbr_sysctl_conflict() {
+    local file value winner="" winner_value=""
+    while IFS= read -r file; do
+        value=$(awk -F= '
+            /^[[:space:]]*[#;]/ || /^[[:space:]]*$/ { next }
+            {
+                key = $1
+                val = substr($0, index($0, "=") + 1)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+                sub(/[[:space:]]*[#;].*$/, "", val)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+                gsub(/^["\047]|["\047]$/, "", val)
+                if (key == "net.ipv4.tcp_congestion_control") {
+                    last = val
+                }
+            }
+            END { if (last != "") print last }
+        ' "${file}")
+        [[ -n "${value}" ]] || continue
+        winner=${file}
+        winner_value=${value}
+    done < <(legacy_sysctl_files)
+    [[ "${winner_value}" == "bbr" ]] || return 1
+    printf '%s\n' "${winner}"
+}
+
+warn_legacy_bbr_sysctl_conflict() {
+    local conflict
+    conflict=$(legacy_bbr_sysctl_conflict) || return 0
+    warn "${conflict} 在 sysctl --system 的最后把 net.ipv4.tcp_congestion_control 写成 bbr，会覆盖 skyline_cc，建议注释或删除该行"
+    return 0
+}
+
 configure_tcp_parameters() {
     ensure_vps_ip_family
     cat >"${RUNTIME_TMP}/tcp-tuning.conf" <<'EOF'
@@ -568,6 +630,7 @@ net.ipv4.tcp_keepalive_probes = 5
 net.ipv4.ip_local_port_range = 13000 60999
 EOF
     install -m 0644 "${RUNTIME_TMP}/tcp-tuning.conf" "${TCP_SYSCTL_CONF}"
+    warn_legacy_bbr_sysctl_conflict
     sysctl -p "${TCP_SYSCTL_CONF}" >/dev/null || die "应用 TCP sysctl 配置失败"
     [[ -f "${TCP_SYSCTL_CONF}" ]] || die "TCP 开机配置写入失败"
     apply_physical_fq_qdisc

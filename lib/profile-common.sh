@@ -126,12 +126,22 @@ cdn_edge_store_answer() {
     CDN_EDGE_PREFIX=${answer}
 }
 
+# 182682 优选只属于 CloudFront 模式（2/3）；Cloudflare 模式（1/4/5）改用 6 个固定大厂边缘域。
+cdn_edge_protocol_uses_prefix() {
+    case "${PROTOCOL:-}" in
+    cloudfront | reality-cloudfront) return 0 ;;
+    cloudflare | reality-cloudflare | reality-cloudflare-xhttp) return 1 ;;
+    *) die "无法解析 ${PROTOCOL:-空} 的 CDN 优选后缀" ;;
+    esac
+}
+
 # 安装顺序是「先优选前缀、后订阅配置」：前缀收完先暂存，配置落定后无条件写入。
 # 安装这一屏粘贴的 JSON 只含 allowedTokens 与 nodes，不存在需要保留的自定义优选域名。
 apply_cdn_edge_prefix() {
     local suffix
+    cdn_edge_protocol_uses_prefix || return 0
     [[ -n "${CDN_EDGE_PREFIX:-}" ]] || return 0
-    suffix=$(cdn_edge_mode_suffix) || die "无法解析 ${PROTOCOL:-空} 的 CDN 优选后缀"
+    suffix=$(cdn_edge_mode_suffix)
     SUBSCRIPTION_CONFIG=$(jq -c --arg a "${CDN_EDGE_PREFIX}.${suffix}" \
         '.cdnEdgeAddress=$a' <<<"${SUBSCRIPTION_CONFIG}") || die "更新订阅配置失败"
 }
@@ -157,6 +167,9 @@ cdn_edge_interactive() {
 # 此刻订阅配置还没问：续装时身份里有旧的前缀可沿用，首装则生成新的。
 collect_cdn_edge_address() {
     local default
+    # 只有 CloudFront 模式（模式 2/3）沿用 182682.xyz 泛域名优选；Cloudflare 模式（1/4/5）
+    # 已内置 6 个固定大厂边缘域与隐藏均载组，安装不再询问优选前缀。
+    cdn_edge_protocol_uses_prefix || return 0
     cdn_edge_interactive || return 0
     # 命令替换里的 die 只结束子 shell：这里显式判空，避免空默认值进入提示循环。
     default=$(cdn_edge_default_prefix 2>/dev/null || generate_cdn_edge_prefix) \

@@ -236,8 +236,14 @@ caddy_render_global_options() {
     if caddy_protocol_uses_xhttp && caddy_protocol_has_reality; then
         printf '\tdefault_sni %s\n' "$(caddy_require_host DIRECT_DOMAIN)"
     fi
+    # Caddy 2.11.6+ 默认启用 1 分钟 read_body_idle / write_idle 流空闲超时，
+    # 会强杀 XHTTP stream-up 静默超过 60s 的长流，显式置 -1s 关闭（保留 read_header 与 idle）。
     printf '\tservers {\n'
     printf '\t\tprotocols h1 h2\n'
+    printf '\t\ttimeouts {\n'
+    printf '\t\t\tread_body_idle -1s\n'
+    printf '\t\t\twrite_idle -1s\n'
+    printf '\t\t}\n'
     printf '\t}\n'
     printf '}\n\n'
 }
@@ -591,6 +597,8 @@ caddy_config_structure_ok() {
     local file=$1 route_line handle_line sub_line file_server_line file_server_count
     [[ -s "${file}" ]] || return 1
     grep -Fq 'auto_https off' "${file}" || return 1
+    grep -Fq 'read_body_idle -1s' "${file}" || return 1
+    grep -Fq 'write_idle -1s' "${file}" || return 1
     grep -Fq 'header -Server' "${file}" || return 1
     if grep -Eq '/easy_all-health|easy_all ok' "${file}"; then
         return 1

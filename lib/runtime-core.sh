@@ -815,7 +815,6 @@ cdn_validate_local_node_names() {
         return 1
     }
     while IFS= read -r name; do
-        [[ -n "${name}" ]] || continue
         validate_node_name "${name}" || {
             printf '节点名无效：%s\n' "${name}" >&2
             return 1
@@ -829,7 +828,13 @@ cdn_validate_local_node_names() {
 }
 
 cdn_apply_subscription_config() {
-    apply_local_aggregation_config "${1:-}" "$(cdn_local_node_names)" || return 1
+    local local_names
+    local_names=$(cdn_local_node_names) || return 1
+    if cloudflare_uses_fixed_edge_pool; then
+        local_names=$(jq -cn --argjson base "${local_names}" \
+            --argjson fixed "$(cloudflare_fixed_edge_names_json)" '$base + $fixed') || return 1
+    fi
+    apply_local_aggregation_config "${1:-}" "${local_names}" || return 1
     OWNER_TOKEN=$(jq -er '.allowedTokens | to_entries[0].value' <<<"${SUBSCRIPTION_CONFIG}") || return 1
 }
 
@@ -1874,7 +1879,15 @@ validate_singbox_subscription_runtime() {
     disposition=$(grep -i '^content-disposition:' "${headers_file}" | tr -d '\r' || true)
     [[ "${disposition}" == *"filename=${SUB_DOWNLOAD_NAME}.json"* ]] \
         || die "sing-box 订阅下载文件名无效：${disposition:-空}"
-    expected=$(cdn_local_node_names)
+    if runtime_has_cdn_entry && cloudflare_uses_fixed_edge_pool; then
+        if runtime_has_direct_entry; then
+            expected=$(jq -cn --arg d "${DIRECT_NODE_NAME}" --arg g "$(cloudflare_cdn_group_name)" '[$d, $g]')
+        else
+            expected=$(jq -cn --arg g "$(cloudflare_cdn_group_name)" '[$g]')
+        fi
+    else
+        expected=$(cdn_local_node_names)
+    fi
     jq -e --argjson expected "${expected}" '
         [.outbounds[].tag] as $tags
         | all($expected[]; . as $tag | $tags | index($tag) != null)

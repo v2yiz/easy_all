@@ -4,21 +4,73 @@
 # External nodes keep their own protocol fields (vless reality/xhttp, mieru); local
 # easy_all nodes are built by lib/singbox-runtime.sh.
 # One config object carries both credentials and extra nodes:
-#   {"allowedTokens": {"owner": "..."}, "nodes": [...], "cdnEdgeAddress": "..."}
-# cdnEdgeAddress is optional and only affects the local CDN node's connection address.
+#   {"allowedTokens": {"owner": "..."}, "nodes": [...], "cdnEdgeAddress": "...", "cdnGroupName": "..."}
+# cdnEdgeAddress 只用于 CloudFront 模式（2/3）的本机 CDN 节点连接地址；cdnGroupName 只用于
+# Cloudflare 模式（1/4/5）的隐藏均载组名。两者用错模式时直接拒绝，不做静默改写。
 # Nodes marked optional are served only when the client asks for node=all.
 
 # 保留组名的唯一来源：Profile source 时只声明数组（不调用 jq），安装前置预检可直接使用；
 # jq 校验用的 JSON 只在真正需要 jq 的订阅处理路径里惰性生成。
 readonly LOCAL_AGGREGATION_RESERVED_NAMES=(AUTO CDN-AUTO CDN-FALLBACK PROXY GLOBAL DIRECT REJECT PASS)
 
+# Cloudflare 模式（模式 1/4/5）固化的 6 个大厂边缘接入域（收进隐藏均载组，
+# 组名默认沿用 CF_NODE_PREFIX 并可由 cdnGroupName 自定义）：
+# 涵盖 2 个独立企业/BYOIP 段（23.227.38.x、208.103.161.x）与 4 组互不重叠的官方边缘段。
+readonly CLOUDFLARE_FIXED_EDGE_ENDPOINTS=(
+    "Shopify|shops.myshopify.com"
+    "Notion|www.notion.so"
+    "Visa-SG|www.visa.com.sg"
+    "Canva|www.canva.com"
+    "DigitalOcean|www.digitalocean.com"
+    "TimeIS|time.is"
+)
+
+cloudflare_uses_fixed_edge_pool() {
+    case "${PROTOCOL:-}" in
+    cloudflare | reality-cloudflare | reality-cloudflare-xhttp) return 0 ;;
+    esac
+    return 1
+}
+
+cloudflare_cdn_group_name() {
+    printf '%s\n' "${CF_CDN_GROUP_NAME:-${CF_NODE_PREFIX}}"
+}
+
+cloudflare_fixed_edge_names_json() {
+    local entry suffix
+    local -a names=()
+    for entry in "${CLOUDFLARE_FIXED_EDGE_ENDPOINTS[@]}"; do
+        suffix=${entry%%|*}
+        names+=("${CF_NODE_PREFIX:-}-${suffix}")
+    done
+    jq -cn '$ARGS.positional' --args "${names[@]}"
+}
+
+# 隐藏均载组：6 个大厂边缘域按 round-robin 打散，直接作为 PROXY 备选成员，面板不展开。
+cloudflare_render_mihomo_load_balance_group() {
+    local group_name entry suffix
+    group_name=$(cloudflare_cdn_group_name)
+    printf '    - name: %s\n' "$(jq -Rn --arg v "${group_name}" '$v')"
+    printf '      type: load-balance\n'
+    printf '      strategy: round-robin\n'
+    printf '      hidden: true\n'
+    printf "      url: 'https://www.gstatic.com/generate_204'\n"
+    printf '      interval: 300\n'
+    printf '      lazy: false\n'
+    printf '      proxies:\n'
+    for entry in "${CLOUDFLARE_FIXED_EDGE_ENDPOINTS[@]}"; do
+        suffix=${entry%%|*}
+        printf '        - %s\n' "$(jq -Rn --arg v "${CF_NODE_PREFIX}-${suffix}" '$v')"
+    done
+}
+
 # 校验并规范化整个订阅配置；节点名冲突由调用方通过 LOCAL_NODE_NAMES 传入。
 normalize_subscription_config() {
-    local raw=${1:-} local_names=${2:-[]} tokens nodes reserved edge
-    jq -e 'type == "object" and ((keys - ["allowedTokens","nodes","cdnEdgeAddress"]) | length) == 0' \
+    local raw=${1:-} local_names=${2:-[]} tokens nodes reserved edge group_name direct_name=""
+    jq -e 'type == "object" and ((keys - ["allowedTokens","nodes","cdnEdgeAddress","cdnGroupName"]) | length) == 0' \
         <<<"${raw}" >/dev/null 2>&1 \
         || {
-            printf '订阅配置只能包含 allowedTokens、nodes 与可选的 cdnEdgeAddress 键\n' >&2
+            printf '订阅配置只能包含 allowedTokens、nodes 与可选的 cdnEdgeAddress、cdnGroupName 键\n' >&2
             return 1
         }
     # 优选连接地址的形状校验单独一次调用：不加 2>&1，jq 的 error() 文案必须直达 stderr。
@@ -48,6 +100,20 @@ normalize_subscription_config() {
     # 保留组名只从 bash 数组生成一次 JSON（仅此 jq 路径需要），不保留第二份手写名单。
     reserved=$(jq -cn '$ARGS.positional' --args "${LOCAL_AGGREGATION_RESERVED_NAMES[@]}") \
         || return 1
+    if ! declare -F runtime_has_direct_entry >/dev/null 2>&1 || runtime_has_direct_entry; then
+        direct_name=${DIRECT_NODE_NAME:-}
+    fi
+    jq -e --argjson reserved "${reserved}" --arg direct "${direct_name}" '
+        if has("cdnGroupName") and .cdnGroupName != null then
+            .cdnGroupName as $g
+            | ($g | type == "string" and test("^[^[:cntrl:]]{1,64}$")) as $ok
+            | if ($ok | not) then error("cdnGroupName 必须是 1-64 个非控制字符")
+              elif ($reserved | index($g)) != null then error("cdnGroupName 不能使用保留组名")
+              elif ($direct != "" and $g == $direct) then error("cdnGroupName 不能与直连节点名重复")
+              else true end
+        else true end
+    ' <<<"${raw}" >/dev/null || return 1
+    group_name=$(jq -r '.cdnGroupName // ""' <<<"${raw}") || return 1
     nodes=$(jq -c --argjson reserved "${reserved}" \
         --argjson local "${local_names}" '
         def fail($message): error($message);
@@ -186,11 +252,30 @@ normalize_subscription_config() {
           else . end
         | $nodes
     ' <<<"$(jq -c '.nodes // []' <<<"${raw}")") || return 1
+    if [[ -n "${group_name}" ]]; then
+        jq -e --arg g "${group_name}" 'all(.[]; .name != $g)' <<<"${nodes}" >/dev/null 2>&1 \
+            || { printf 'cdnGroupName 不能与聚合节点重名\n' >&2; return 1; }
+        if cloudflare_uses_fixed_edge_pool; then
+            jq -e --arg g "${group_name}" 'index($g) == null' <<<"$(cloudflare_fixed_edge_names_json)" >/dev/null 2>&1 \
+                || { printf 'cdnGroupName 不能与内置大厂边缘节点重名\n' >&2; return 1; }
+        fi
+    fi
+    if cloudflare_uses_fixed_edge_pool; then
+        # 模式 1/4/5 改用 6 个固定大厂边缘域，不再消费 cdnEdgeAddress：直接拒绝而不是静默改写，
+        # 避免用户以为它仍会影响 Base64 主节点。
+        jq -e 'if has("cdnEdgeAddress") then .cdnEdgeAddress == null else true end' <<<"${raw}" \
+            >/dev/null 2>&1 || {
+            printf 'cdnEdgeAddress 只用于模式 2/3；模式 1/4/5 已内置 6 个固定大厂边缘域，请删除该字段\n' >&2
+            return 1
+        }
+    fi
     # 字段缺失或 null 时不输出该键：无字段的旧状态保持逐字节相同的规范化结果。
     edge=$(jq -r '.cdnEdgeAddress // "" | ascii_downcase' <<<"${raw}") || return 1
-    jq -cn --argjson tokens "${tokens}" --argjson nodes "${nodes}" --arg edge "${edge}" \
+    jq -cn --argjson tokens "${tokens}" --argjson nodes "${nodes}" \
+        --arg edge "${edge}" --arg group "${group_name}" \
         '{allowedTokens: $tokens, nodes: $nodes}
-         + (if $edge != "" then {cdnEdgeAddress: $edge} else {} end)'
+         + (if $edge != "" then {cdnEdgeAddress: $edge} else {} end)
+         + (if $group != "" then {cdnGroupName: $group} else {} end)'
 }
 
 # 旧状态/旧环境只提供 Token 字典时，折叠成 nodes 为空的订阅配置。
@@ -208,6 +293,7 @@ apply_local_aggregation_config() {
     AGGREGATION_NODES=$(jq -c '.nodes' <<<"${normalized}") || return 1
     # 连接地址的运行期派生值：空串等于不启用优选地址（回退节点域名）。
     CF_EDGE_ADDRESS=$(jq -r '.cdnEdgeAddress // ""' <<<"${normalized}") || return 1
+    CF_CDN_GROUP_NAME=$(jq -r '.cdnGroupName // ""' <<<"${normalized}") || return 1
     # 这三个变量只在本进程内被展开/heredoc 消费（state.env 负责跨进程持久化），
     # 同进程全局即可；不要 export 扩大暴露面。
 }
