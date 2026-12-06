@@ -259,8 +259,8 @@ assert_equal "DIRECT 出口使用本地解析" '"dns-local"' \
 assert_equal "节点出口沿用引导解析器" '"dns-dnspod"' \
     "$(jq -c '.route.default_domain_resolver' "${default_json}")"
 # DNS 规则顺序（对齐 Mihomo nameserver-policy）：私有/本地 → 模式覆盖 → 代理集合 → 国内集合（含 Fake-IP 例外）→ Fake-IP。
-# 每个分组是两路并行查询（evaluate）加竞速应答（race respond）：任一源先返回成功即采用，
-# 两源 NXDOMAIN 原样返回，两源都失败才落到后面的规则。
+# 国内分组（direct/cn）用双源并行竞速（race respond）；境外代理分组（global/proxy）用顺序主备：
+# 主源返回 NOERROR 立即应答，不触发备源冷启动拨号（避免走代理时备源反复在 ~200ms 被 cancel），主源失败再回退备源。
 # 代理集合必须早于国内集合与 Fake-IP 例外：services.googleapis.cn 命中 .cn，mtalk.google.com 命中 Fake-IP 例外，
 # 两者都属于代理集合、必须用代理 DNS 解析（禁 Fake-IP 不等于改用国内 DNS）。
 # 直连/全局的 DNS 覆盖排在私有与认证门户之后：局域网解析在任何模式下都不变。
@@ -273,12 +273,13 @@ assert_equal "模式覆盖的 DNS 服务器" \
 assert_equal "国内集合合并为一组并含全部国内/例外集合" \
     '["fakeip-exceptions","wechat-services","steam-download","apple-cn-fallback","geosite-apple-cn","direct-services","geosite-cn","geosite-geolocation-cn"]' \
     "$(jq -c '[.dns.rules[] | select(.tag == "cn-a") | .rule_set] | .[0]' "${default_json}")"
-# 每个 evaluate 标签都有「竞速成功应答 + 任意应答兜底」两条 respond，且 respond 不引用未定义的标签。
+# 每个 evaluate 标签都有「NOERROR 应答 + 任意应答兜底」两条 respond，且国内组带 race、代理组不带 race。
 assert_equal "DNS 双源分组的应答规则完整" 'true' \
     "$(jq -r '. as $c | [$c.dns.rules[] | select(.action == "evaluate") | .tag] as $tags
         | all($tags[]; . as $t
+            | (if ($t | startswith("direct-") or startswith("cn-")) then true else null end) as $expect_race
             | ([$c.dns.rules[] | select(.action == "respond" and .match_response == $t
-                and .race == true and .response_rcode == "NOERROR")] | length) == 1
+                and .race == $expect_race and .response_rcode == "NOERROR")] | length) == 1
             and ([$c.dns.rules[] | select(.action == "respond" and .match_response == $t
                 and .race == null and .response_rcode == null)] | length) == 1)
         and all($c.dns.rules[] | select(.action == "respond") | .match_response;
@@ -287,16 +288,24 @@ assert_equal "DNS 双源分组的应答规则完整" 'true' \
 assert_equal "双源分组各自指向两个源" \
     '[["direct-a","dns-cn"],["direct-b","dns-cn-2"],["global-a","dns-proxy"],["global-b","dns-proxy-2"],["proxy-a","dns-proxy"],["proxy-b","dns-proxy-2"],["cn-a","dns-cn"],["cn-b","dns-cn-2"]]' \
     "$(jq -c '[.dns.rules[] | select(.action == "evaluate") | [.tag, .server]]' "${default_json}")"
-# 竞速应答必须排在兜底应答之前，否则兜底会先吃掉任意 rcode，「先到 NOERROR 者胜」失效。
-assert_equal "每组竞速应答先于兜底应答" 'true' \
+# NOERROR 应答必须排在兜底应答之前，且代理组主源的 NOERROR 应答必须排在备源 evaluate 之前（确保顺序主备）。
+assert_equal "每组 NOERROR 应答先于兜底应答且代理组为顺序主备" 'true' \
     "$(jq -r '
         [.dns.rules | to_entries[]] as $r
         | all($r[] | select(.value.action == "evaluate" and .value.tag != null) | .value.tag;
               . as $tag
-              | ([$r[] | select(.value.match_response == $tag and .value.race == true) | .key] | first) as $race
-              | ([$r[] | select(.value.match_response == $tag and .value.race == null) | .key] | first) as $fallback
-              | $race != null and $fallback != null and $race < $fallback)
+              | ([$r[] | select(.value.match_response == $tag and .value.response_rcode == "NOERROR") | .key] | first) as $ok
+              | ([$r[] | select(.value.match_response == $tag and .value.response_rcode == null) | .key] | first) as $fallback
+              | $ok != null and $fallback != null and $ok < $fallback)
+        and all(["global", "proxy"][];
+              . as $p
+              | ([$r[] | select(.value.match_response == ($p + "-a") and .value.response_rcode == "NOERROR") | .key] | first) as $a_ok
+              | ([$r[] | select(.value.action == "evaluate" and .value.tag == ($p + "-b")) | .key] | first) as $b_eval
+              | $a_ok != null and $b_eval != null and $a_ok < $b_eval)
     ' "${default_json}")"
+assert_equal "全部 evaluate 规则均带超时封顶（国内与代理主源 3s、代理备源 2s）" \
+    '[["direct-a","3s"],["direct-b","3s"],["global-a","3s"],["global-b","2s"],["proxy-a","3s"],["proxy-b","2s"],["cn-a","3s"],["cn-b","3s"]]' \
+    "$(jq -c '[.dns.rules[] | select(.action == "evaluate") | [.tag, .timeout]]' "${default_json}")"
 assert_contains "geosite-private 进入直连规则" \
     '["private-fallback","geosite-private"]' \
     "$(jq -c '[.route.rules[] | select(.rule_set != null and .outbound == "DIRECT") | .rule_set][0]' "${default_json}")"
@@ -352,8 +361,31 @@ assert_equal "Clash API 开启私网访问许可" 'true' \
 assert_equal "Clash API 仅本地监听且不设 secret" \
     '127.0.0.1:9090 null' \
     "$(jq -r '.experimental.clash_api | "\(.external_controller) \(.secret)"' "${default_json}")"
-assert_equal "Fake-IP 网段不与 TUN 地址重叠" '"198.18.0.0/16"' \
+assert_equal "Fake-IP 网段为隔离后的 RFC 2544 子网" '"198.19.128.0/17"' \
     "$(jq -c '.dns.servers[] | select(.type == "fakeip") | .inet4_range' "${default_json}")"
+# 跨模板 CIDR 重叠校验：确保 sing-box Fake-IP 与自身 TUN 地址及全部 Mihomo 模板 fake-ip-range 互不重叠。
+assert_equal "sing-box Fake-IP 与 TUN 及全部 Mihomo fake-ip-range 无 CIDR 重叠" 'ok' \
+    "$(python3 - "${default_json}" "${ROOT_DIR}"/templates/mihomo*.yaml <<'PY'
+import ipaddress, json, re, sys
+
+sb = json.load(open(sys.argv[1], encoding='utf-8'))
+fakeip_cidr = next(s['inet4_range'] for s in sb['dns']['servers'] if s.get('type') == 'fakeip')
+tun_cidrs = next(i['address'] for i in sb['inbounds'] if i.get('tag') == 'tun-in')
+fakeip_net = ipaddress.ip_network(fakeip_cidr, strict=False)
+for addr in tun_cidrs:
+    if fakeip_net.overlaps(ipaddress.ip_network(addr, strict=False)):
+        raise SystemExit(f'fakeip {fakeip_cidr} overlaps tun {addr}')
+for path in sys.argv[2:]:
+    text = open(path, encoding='utf-8').read()
+    m = re.search(r'^\s*fake-ip-range:\s*([^\s#]+)', text, re.M)
+    if not m:
+        raise SystemExit(f'missing fake-ip-range in {path}')
+    mihomo_net = ipaddress.ip_network(m.group(1), strict=False)
+    if fakeip_net.overlaps(mihomo_net):
+        raise SystemExit(f'fakeip {fakeip_cidr} overlaps {path} {m.group(1)}')
+print('ok')
+PY
+)"
 assert_equal "规则集下载走显式 HTTP 客户端" '"ruleset-direct"' \
     "$(jq -c '.route.default_http_client' "${default_json}")"
 # 内联后缀不写前导点：锁定核心按「裸域 + 各级子域」匹配（等价 Mihomo `+.`），带点只匹配子域。
@@ -421,6 +453,8 @@ while IFS='|' read -r profile expected_default has_direct; do
             "$(jq -c '.outbounds[] | select(.tag == "🇺🇸CF-Shopify") | .tls.alpn' "${mode_json}")"
         assert_equal "${profile} 橙云 urltest 组包含 6 个固定大厂域" '6' \
             "$(jq -r '.outbounds[] | select(.tag == "🇺🇸CF" and .type == "urltest") | .outbounds | length' "${mode_json}")"
+        assert_equal "${profile} 橙云 urltest 组周期与容差" '5m 150' \
+            "$(jq -r '.outbounds[] | select(.tag == "🇺🇸CF" and .type == "urltest") | "\(.interval) \(.tolerance)"' "${mode_json}")"
         assert_contains "${profile} Mihomo 开启 v2ray-http-upgrade" \
             "$(<"${mode_out}/subs/mihomo.yaml")" "v2ray-http-upgrade: true"
     else

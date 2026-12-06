@@ -8,7 +8,7 @@
       {
         "type": "fakeip",
         "tag": "dns-fakeip",
-        "inet4_range": "198.18.0.0/16"
+        "inet4_range": "198.19.128.0/17"
       },
       {
         "type": "local",
@@ -75,13 +75,15 @@
         "clash_mode": "direct",
         "action": "evaluate",
         "server": "dns-cn",
-        "tag": "direct-a"
+        "tag": "direct-a",
+        "timeout": "3s"
       },
       {
         "clash_mode": "direct",
         "action": "evaluate",
         "server": "dns-cn-2",
-        "tag": "direct-b"
+        "tag": "direct-b",
+        "timeout": "3s"
       },
       {
         "match_response": "direct-a",
@@ -107,25 +109,25 @@
         "clash_mode": "global",
         "action": "evaluate",
         "server": "dns-proxy",
-        "tag": "global-a"
+        "tag": "global-a",
+        "timeout": "3s"
+      },
+      {
+        "match_response": "global-a",
+        "response_rcode": "NOERROR",
+        "action": "respond"
       },
       {
         "clash_mode": "global",
         "action": "evaluate",
         "server": "dns-proxy-2",
-        "tag": "global-b"
-      },
-      {
-        "match_response": "global-a",
-        "response_rcode": "NOERROR",
-        "action": "respond",
-        "race": true
+        "tag": "global-b",
+        "timeout": "2s"
       },
       {
         "match_response": "global-b",
         "response_rcode": "NOERROR",
-        "action": "respond",
-        "race": true
+        "action": "respond"
       },
       {
         "match_response": "global-a",
@@ -142,28 +144,28 @@
         ],
         "action": "evaluate",
         "server": "dns-proxy",
-        "tag": "proxy-a"
-      },
-      {
-        "rule_set": [
-          "proxy-services",
-          "geosite-google"
-        ],
-        "action": "evaluate",
-        "server": "dns-proxy-2",
-        "tag": "proxy-b"
+        "tag": "proxy-a",
+        "timeout": "3s"
       },
       {
         "match_response": "proxy-a",
         "response_rcode": "NOERROR",
-        "action": "respond",
-        "race": true
+        "action": "respond"
+      },
+      {
+        "rule_set": [
+          "proxy-services",
+          "geosite-google"
+        ],
+        "action": "evaluate",
+        "server": "dns-proxy-2",
+        "tag": "proxy-b",
+        "timeout": "2s"
       },
       {
         "match_response": "proxy-b",
         "response_rcode": "NOERROR",
-        "action": "respond",
-        "race": true
+        "action": "respond"
       },
       {
         "match_response": "proxy-a",
@@ -186,7 +188,8 @@
         ],
         "action": "evaluate",
         "server": "dns-cn",
-        "tag": "cn-a"
+        "tag": "cn-a",
+        "timeout": "3s"
       },
       {
         "rule_set": [
@@ -201,7 +204,8 @@
         ],
         "action": "evaluate",
         "server": "dns-cn-2",
-        "tag": "cn-b"
+        "tag": "cn-b",
+        "timeout": "3s"
       },
       {
         "match_response": "cn-a",

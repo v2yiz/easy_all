@@ -1,3 +1,18 @@
+## 5.11.3 更新说明（2026-12-06）
+
+### sing-box 客户端订阅稳定性修复
+
+- **隔离 sing-box Fake-IP 网段，避免与 Mihomo 默认池互踩**（`templates/singbox.json`、`test/test_singbox_subscription.sh`、`docs/technical-reference.md`）：
+  - 将 `dns-fakeip.inet4_range` 从 `198.18.0.0/16` 调整为 `198.19.128.0/17`（仍在 RFC 2544 `198.18.0.0/15` 基准网段内，与 Mihomo 默认 `198.18.0.0/16` 及 TUN `198.19.0.1/30` 互不重叠），减少同一设备在 Mihomo 与 sing-box 之间切换时命中残留假 IP 报 `router: missing fakeip record`。
+  - `test/test_singbox_subscription.sh` 新增跨模板真实 CIDR 重叠计算（覆盖 `templates/mihomo*.yaml` 的 `fake-ip-range` 与 sing-box 的 `inet4_range` / TUN 地址）。
+- **境外代理 DNS 改为顺序主备并给主/备源分别加 `3s` / `2s` 超时封顶**（`templates/singbox.json`、`test/test_singbox_subscription.sh`、`docs/technical-reference.md`）：
+  - `clash_mode: "global"` 与 `proxy-services` / `geosite-google` 两组走 `detour: PROXY` 的 DoH 规则由 `race: true` 并行竞速改为顺序主备：主源 `dns-proxy`（`1.1.1.1`，`"timeout": "3s"`）返回 `NOERROR` 即直接应答，不再触发备源 `dns-proxy-2`（`8.8.8.8`）冷启动拨号并在 ~200ms 反复被 cancel，也避免主源被黑洞时等满默认 10s 超时；主源失败或非 `NOERROR` 时再评估带 `"timeout": "2s"` 的备源，防止备源不可达时拖长 `NXDOMAIN` / `SERVFAIL` 应答。国内直连组（`direct` / `cn`）保持双源 `race` 不变，并统一补充 `"timeout": "3s"` 封顶，避免单侧国内 DoH 黑洞时拖慢 `NXDOMAIN` 兜底应答。
+- **模式 4 Cloudflare `urltest` 组增加 `150ms` 容差并保持 `5m` 探测周期**（`lib/singbox-subscription.sh`、`test/test_singbox_subscription.sh`、`docs/technical-reference.md`）：
+  - 为 6 域固定大厂边缘池的 `urltest` 组显式配置 `"tolerance": 150`、保持 `"interval": "5m"`（与 Mihomo 侧 `load-balance` 的 `300s` 保持同节奏，单边失效检测窗口 ≤5 分钟），避免健康边缘间因小幅延迟抖动频繁切线、中断在途内部 DoH 连接。
+- **存量节点升级说明**：模式 2/3/4 已有安装升级后需执行一次 `sudo easy_all apply` 重新生成 `singbox*.json` 订阅，并在手机端 sing-box 客户端更新订阅后开关一次飞行模式以刷新旧 `198.18.x.x` 系统 DNS 缓存。
+
+---
+
 ## 5.11.2 更新说明（2026-12-06）
 
 ### 稳定性修复与命令统一
