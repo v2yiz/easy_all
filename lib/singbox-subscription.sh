@@ -98,7 +98,8 @@ singbox_client_outbounds_json() {
         fixed_tags=$(cloudflare_fixed_edge_names_json)
         cdn_group_json=$(jq -cn --arg tag "${group_name}" --argjson members "${fixed_tags}" '
             [{type: "urltest", tag: $tag, outbounds: $members,
-              url: "https://www.gstatic.com/generate_204", interval: "5m", tolerance: 150}]')
+              url: "https://www.gstatic.com/generate_204", interval: "3m", tolerance: 30,
+              idle_timeout: "14m"}]')
         if singbox_protocol_has_reality; then
             members=$(jq -cn --arg direct "${DIRECT_NODE_NAME}" --arg group "${group_name}" \
                 '[$direct, $group]')

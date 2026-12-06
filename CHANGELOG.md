@@ -1,3 +1,17 @@
+## 5.11.4 更新说明（2026-12-06）
+
+### sing-box 引导解析回滚与 urltest 参数收紧
+
+- **节点引导解析器回滚为阿里云纯 IP DoH（`dns-cn`），删除 DNSPod 纯 IP DoH（`dns-dnspod`）**（`templates/singbox.json`、`test/test_singbox_subscription.sh`、`docs/technical-reference.md`）：
+  - `route.default_domain_resolver` 由 `dns-dnspod`（`1.12.12.12`）改回 `dns-cn`（`223.5.5.5`）：两者都是自带 IP 的 DoH，都不需要 `domain_resolver`、都不带 `detour`，但 DNSPod 纯 IP DoH 走 443 直连存在被拒连的情况，一旦引导解析失败，走代理的节点域名全部解析不出来。
+  - `dns.servers` 不再生成 `dns-dnspod` 条目，恢复国内两源（`223.5.5.5` + `doh.pub`，后者仍带 `domain_resolver=dns-bootstrap`）与境外两源（`1.1.1.1` + `8.8.8.8`，`detour=PROXY`）；`dns.rules`、Fake-IP 网段与反向映射均未改动。
+- **模式 4 Cloudflare `urltest` 组改为 3 分钟探测、30ms 容差并新增 14 分钟空闲暂停**（`lib/singbox-subscription.sh`、`test/test_singbox_subscription.sh`、`docs/technical-reference.md`）：
+  - `interval` 由 `5m` 改回核心默认的 `3m`、`tolerance` 由 `150` 收紧到 `30`（核心默认 `50`）：单边失效的发现与切离窗口从 ≤5 分钟缩到 ≤3 分钟，边缘延迟差超过 30ms 就更倾向切走，压缩劣质边缘在役时长。
+  - 新增 `idle_timeout: "14m"`（核心默认 `30m`）：14 分钟无流量后暂停后台测速，降低移动端待机功耗。
+- **存量节点升级说明**：模式 4 已有安装升级后需执行一次 `sudo easy_all apply` 重新生成 `singbox*.json` 订阅，并在手机端 sing-box 客户端更新订阅。
+
+---
+
 ## 5.11.3 更新说明（2026-12-06）
 
 ### sing-box 客户端订阅稳定性修复

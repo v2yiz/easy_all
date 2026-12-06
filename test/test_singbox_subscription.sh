@@ -236,9 +236,8 @@ assert_equal "只有境外 DoH 带 detour" '["dns-proxy","dns-proxy-2"]' \
     "$(jq -c '[.dns.servers[] | select(.detour != null) | .tag]' "${default_json}")"
 assert_equal "境外 DoH detour 指向 PROXY" '["PROXY","PROXY"]' \
     "$(jq -c '[.dns.servers[] | select(.tag == "dns-proxy" or .tag == "dns-proxy-2") | .detour]' "${default_json}")"
-# 对齐 Mihomo 的双源 nameserver：国内 AliDNS（IP 直连）+ DNSPod（域名），境外 1.1.1.1 + 8.8.8.8。
-# 另有纯 IP DNSPod DoH（1.12.12.12）专作 default_domain_resolver，不参与双源竞速。
-assert_equal "国内/境外 DoH 各有两个源" '["223.5.5.5","doh.pub","1.12.12.12","1.1.1.1","8.8.8.8"]' \
+# 对齐 Mihomo 的双源 nameserver：国内 AliDNS（IP 直连，兼作 default_domain_resolver）+ DNSPod（域名），境外 1.1.1.1 + 8.8.8.8。
+assert_equal "国内/境外 DoH 各有两个源" '["223.5.5.5","doh.pub","1.1.1.1","8.8.8.8"]' \
     "$(jq -c '[.dns.servers[] | select(.type == "https") | .server]' "${default_json}")"
 # 先剥掉可选的 :port 再判 IP：带端口的 DoH 域名（如 doh.pub:443）不是 IP，同样必须带引导解析器。
 assert_equal "域名型 DoH 带引导解析器" '[["doh.pub","dns-bootstrap"]]' \
@@ -254,9 +253,8 @@ assert_equal "TUN 与 mixed 入口" '["mixed-in","tun-in"]' \
 # sing-box 的传输级解析不经过 dns.rules，用引导解析器查局域网域名只会得到 NXDOMAIN。
 assert_equal "DIRECT 出口使用本地解析" '"dns-local"' \
     "$(jq -c '.outbounds[] | select(.tag == "DIRECT") | .domain_resolver' "${default_json}")"
-# 节点出口用腾讯云 DNSPod 纯 IP DoH 引导（自身不需要解析器）：阿里云 223.5.5.5 对部分节点域名返回 SERVFAIL，
-# 蜂窝网络下明文 UDP 53 也易被拦截或返回 SERVFAIL。
-assert_equal "节点出口沿用引导解析器" '"dns-dnspod"' \
+# 节点出口用阿里云纯 IP DoH（dns-cn，223.5.5.5）引导（自身不需要解析器，避开 DNSPod IP 直连 443 被拒连）。
+assert_equal "节点出口沿用引导解析器" '"dns-cn"' \
     "$(jq -c '.route.default_domain_resolver' "${default_json}")"
 # DNS 规则顺序（对齐 Mihomo nameserver-policy）：私有/本地 → 模式覆盖 → 代理集合 → 国内集合（含 Fake-IP 例外）→ Fake-IP。
 # 国内分组（direct/cn）用双源并行竞速（race respond）；境外代理分组（global/proxy）用顺序主备：
@@ -453,8 +451,8 @@ while IFS='|' read -r profile expected_default has_direct; do
             "$(jq -c '.outbounds[] | select(.tag == "🇺🇸CF-Shopify") | .tls.alpn' "${mode_json}")"
         assert_equal "${profile} 橙云 urltest 组包含 6 个固定大厂域" '6' \
             "$(jq -r '.outbounds[] | select(.tag == "🇺🇸CF" and .type == "urltest") | .outbounds | length' "${mode_json}")"
-        assert_equal "${profile} 橙云 urltest 组周期与容差" '5m 150' \
-            "$(jq -r '.outbounds[] | select(.tag == "🇺🇸CF" and .type == "urltest") | "\(.interval) \(.tolerance)"' "${mode_json}")"
+        assert_equal "${profile} 橙云 urltest 组周期、容差与空闲超时" '3m 30 14m' \
+            "$(jq -r '.outbounds[] | select(.tag == "🇺🇸CF" and .type == "urltest") | "\(.interval) \(.tolerance) \(.idle_timeout)"' "${mode_json}")"
         assert_contains "${profile} Mihomo 开启 v2ray-http-upgrade" \
             "$(<"${mode_out}/subs/mihomo.yaml")" "v2ray-http-upgrade: true"
     else
