@@ -277,6 +277,81 @@ assert_contains "load_state 先给缺版本恢复指引" "${syntax_load}" "缺�
 assert_not_contains "load_state 不得先抛 bash 语法错误" "${syntax_load}" "syntax error"
 assert_not_contains "语法损坏不得误报旧 schema" "${syntax_load}" "旧版（schema"
 
+# 6c. 5.10.x → 5.11.0 升级现场：模式 1/4/5 状态里带着安装期默认写入的 cdnEdgeAddress。
+# load_state 只标脏不阻断，但必须把「请删除该字段」的具体原因随告警带给用户。
+legacy_edge_dir="${TMP_DIR}/legacy-edge"
+mkdir -p "${legacy_edge_dir}"
+cat >"${legacy_edge_dir}/state.env" <<'STATE'
+STATE_VERSION=1
+PROTOCOL=reality-cloudflare
+TCP_ACCELERATION=none
+VPS_PUBLIC_IPV4=203.0.113.10
+CF_ZONE=example.com
+CLOUDFLARE_ZONE_ID=zoneid
+SUBSCRIPTION_MODE=deploy
+SUB_DOWNLOAD_NAME=EASY_ALL
+OWNER_TOKEN=token-abcdefgh
+ALLOWED_TOKENS={\"owner\":\"token-abcdefgh\"}
+SUBSCRIPTION_CONFIG={\"allowedTokens\":{\"owner\":\"token-abcdefgh\"},\"nodes\":[],\"cdnEdgeAddress\":\"abc1234567.cloudflare.182682.xyz\"}
+MIHOMO_TEMPLATE_SNAPSHOT=/etc/easy_all/mihomo-template.yaml
+SCHEDULED_REBOOT_ENABLED=0
+SCHEDULED_REBOOT_HOUR=4
+DIRECT_DOMAIN=direct.example.com
+DIRECT_NODE_NAME=🇺🇸直连
+REALITY_PRIVATE_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+REALITY_PUBLIC_KEY=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+REALITY_SHORT_ID=0123456789abcdef
+CF_NODE_DOMAIN=cf.example.com
+CF_NODE_PREFIX=🇺🇸CF
+VLESS_UUID=11111111-2222-4333-8444-555555555555
+VLESS_PATH=/vless-0123456789ab
+CLOUDFLARE_ORIGIN_RULESET_ID=rulesetid
+CLOUDFLARE_ORIGIN_RULE_ID=ruleid
+STATE
+legacy_edge_load=$(
+    RUNTIME_TMP="${TMP_DIR}/legacy-edge-runtime" \
+    EASY_ALL_STATE_DIR_OVERRIDE="${legacy_edge_dir}" \
+    EASY_ALL_CERT_DIR_OVERRIDE="${TMP_DIR}/legacy-edge-certs" \
+    EASY_ALL_SUBSCRIPTION_DIR_OVERRIDE="${TMP_DIR}/legacy-edge-subs" \
+        bash -c 'source "$1/profiles/reality-cloudflare.sh"; load_state; printf "CORRUPT=%s\n" "${CDN_SUBSCRIPTION_CORRUPT}"' \
+        _ "${ROOT_DIR}" 2>&1
+) || fail "遗留 cdnEdgeAddress 只应告警，不得阻断 load_state"
+assert_contains "遗留 cdnEdgeAddress 告警点名该字段" "${legacy_edge_load}" 'cdnEdgeAddress'
+assert_contains "遗留 cdnEdgeAddress 告警给出处置建议" "${legacy_edge_load}" '请删除该字段'
+assert_contains "遗留 cdnEdgeAddress 标记订阅损坏" "${legacy_edge_load}" 'CORRUPT=1'
+
+# 6d. 合法状态：load_state 必须在当前 shell 派生运行态变量（show / subscription 只跑 load_state，
+# 不再走 write_runtime_config），失败原因的捕获子 shell 不得吞掉这些赋值。
+legacy_ok_dir="${TMP_DIR}/legacy-ok"
+mkdir -p "${legacy_ok_dir}"
+valid_config='{"allowedTokens":{"owner":"token-abcdefgh"},"nodes":[],"cdnGroupName":"CustomGroup"}'
+{
+    grep -v '^SUBSCRIPTION_CONFIG=' "${legacy_edge_dir}/state.env"
+    # state.env 的规范形式就是 state_render 的 %q 输出，这里保持同一形式。
+    printf 'SUBSCRIPTION_CONFIG=%q\n' "${valid_config}"
+} >"${legacy_ok_dir}/state.env"
+legacy_ok_load=$(
+    RUNTIME_TMP="${TMP_DIR}/legacy-ok-runtime" \
+    EASY_ALL_STATE_DIR_OVERRIDE="${legacy_ok_dir}" \
+    EASY_ALL_CERT_DIR_OVERRIDE="${TMP_DIR}/legacy-ok-certs" \
+    EASY_ALL_SUBSCRIPTION_DIR_OVERRIDE="${TMP_DIR}/legacy-ok-subs" \
+        bash -c '
+            source "$1/profiles/reality-cloudflare.sh"
+            load_state
+            printf "CORRUPT=%s\n" "${CDN_SUBSCRIPTION_CORRUPT}"
+            printf "GROUP=%s\n" "${CF_CDN_GROUP_NAME:-<UNSET>}"
+            printf "AGG=%s\n" "${AGGREGATION_NODES:-<UNSET>}"
+            printf "OWNER=%s\n" "${OWNER_TOKEN:-<UNSET>}"
+            printf "EDGE=%s\n" "${CF_EDGE_ADDRESS-<UNSET>}"
+        ' _ "${ROOT_DIR}" 2>&1
+) || fail "合法状态必须能被 load_state 加载"
+assert_contains "合法状态不标记订阅损坏" "${legacy_ok_load}" 'CORRUPT=0'
+assert_contains "load_state 成功后 cdnGroupName 必须在当前 shell 生效" "${legacy_ok_load}" 'GROUP=CustomGroup'
+assert_contains "load_state 成功后 AGGREGATION_NODES 必须在当前 shell 生效" "${legacy_ok_load}" 'AGG=[]'
+assert_contains "load_state 成功后 OWNER_TOKEN 必须在当前 shell 生效" "${legacy_ok_load}" 'OWNER=token-abcdefgh'
+assert_contains "load_state 成功后 CF_EDGE_ADDRESS 必须已赋值" "${legacy_ok_load}" 'EDGE='
+assert_not_contains "load_state 成功后 CF_EDGE_ADDRESS 不得未定义" "${legacy_ok_load}" 'EDGE=<UNSET>'
+
 # bootstrap 的门禁在 sudo 子 shell 用 declare -f 运行，不能 source lib/state.sh：
 # 只抽取两个纯函数验证文案与判定一致。
 bootstrap_gate_script=$(awk '/^die\(\) \{/,/^}/' "${ROOT_DIR}/bootstrap.sh")

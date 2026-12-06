@@ -31,6 +31,7 @@ sudo easy_all apply
 - **不调用云管理 API**：不改写 DNS，不请求证书签发。唯一外部网络访问为拉取公开的 Cloudflare 官方 IPv4 段（模式 1/4）与 Origin CA 根证书（模式 1），无需账号凭据。
 - **模式 3/4（Reality）重建与伪装站保留**：没有 `link` 模式；模式 3 为单 `443` 合一架构，Caddy 仅监听回环 `127.0.0.1:9443` 同时承载伪装站与 CloudFront 回源/订阅（旧版 v5.5.0 升级后若尚未执行 `apply-cloud`，`apply` 会暂保留兼容 `8443` 站点与放行并提示迁移，避免线上回源 `502`）；模式 4 的 `8443` 橙云回源/订阅站点与 `127.0.0.1:9443` 伪装站始终一起重建。只要 `/var/www/easy_all/camouflage/index.html` 已非空，无论是首次生成的实例变体还是用户自行放置的自定义静态站点，`apply` 与 `renew-cert` 均不会覆盖。
 - **模式 4 证书平滑兼容**：从旧版合并 SAN 证书升级后若仅运行 `apply` 尚未执行 `renew-cert`，`8443` 橙云回源会暂沿用现用证书并输出提示，建议随后执行 `sudo easy_all renew-cert` 完成双证书 SAN 隔离。
+- **5.10.x → 5.11.0（模式 1/4/5）需删一次 `cdnEdgeAddress`**：5.10.x 安装模式 1/4/5 时默认写入了 `"cdnEdgeAddress": "<10 位前缀>.cloudflare.182682.xyz"`；5.11.0 改用 6 个固定大厂边缘域并直接拒绝该字段。升级后 `apply` 会在告警与报错里点名该字段并阻断，执行一次 `sudo easy_all edit-sub` 删除即可（模式 2/3 不受影响，继续保留该字段）。
 - **模式 1（Xray XHTTP）重建**：`apply` 重写 `${XRAY_CONFIG}`（仅回环 `vless-cdn-in`）与 Caddyfile（公网 `0.0.0.0:443` + `@easy_all_xhttp` 路径 + `h2c` 反代到回环 `10086`，不写 `default_sni`），六产物订阅不变；`flag=singbox` 恒返回 503（本模式不生成 JSON）。
 - 处于保护待落实状态（`blocked=true` 且 `enforced=false`）时，自动执行受限安全恢复，防止带着开放配置启动服务。
 
@@ -124,7 +125,7 @@ sudo easy_all edit-sub
 ```
 - **交互式修改本机节点名**：进入 `edit-sub` 时可先修改本机直连节点名与 CDN 节点名（回车保持不变），修改后会统一校验重名与保留字并持久化到 `state.env`。
 - **配置结构**：接收包含 `allowedTokens`（用户 Token 字典）与 `nodes`（外部聚合节点数组）的 JSON 配置，省略项即被移除。
-- **Cloudflare 均载组名（仅模式 1/4/5）**：模式 1/4/5 内置 6 个固定大厂 Cloudflare 边缘域名并聚合为隐藏均载组，顶层可添加可选字段 `"cdnGroupName": "自定义组名"` 覆盖默认组名（默认同 `CF_NODE_PREFIX`）；配置中出现 `cdnEdgeAddress` 会被拒绝并提示删除（该字段只服务模式 2/3）。
+- **Cloudflare 均载组名（仅模式 1/4/5）**：模式 1/4/5 内置 6 个固定大厂 Cloudflare 边缘域名并聚合为隐藏均载组，顶层可添加可选字段 `"cdnGroupName": "自定义组名"` 覆盖默认组名（默认同 `CF_NODE_PREFIX`）；配置中出现 `cdnEdgeAddress` 会被拒绝并提示删除（该字段只服务模式 2/3）；模式 2/3 相反：出现 `cdnGroupName` 同样会被拒绝并提示删除（没有隐藏均载组可承载它）。
 - **CloudFront 优选地址配置（仅模式 2/3）**：顶层可添加可选字段 `"cdnEdgeAddress": "优选域名"`（如 `"cdnEdgeAddress": "m3q8a1w7zr.cloudfront.182682.xyz"`），保存后订阅产物即刻更新生效，无需 `apply-cloud`。删除该字段则恢复为默认连接节点域名。
 - **路径与鉴权**：Caddy 仅精准匹配 `/subscribe` 与 `/sub`，其余路径一律 `404`；带非法或重复 Token 的请求均返回 `403`。
 - **熔断时修复**：若在流量熔断期间执行 `edit-sub`，脚本将自动在保持 CDN 阻断的状态下更新订阅，保障服务安全。

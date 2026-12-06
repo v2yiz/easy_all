@@ -268,6 +268,13 @@ normalize_subscription_config() {
             printf 'cdnEdgeAddress 只用于模式 2/3；模式 1/4/5 已内置 6 个固定大厂边缘域，请删除该字段\n' >&2
             return 1
         }
+    else
+        # 对称的另一半：模式 2/3 没有隐藏均载组，cdnGroupName 写了也不会生效，同样拒绝。
+        jq -e 'if has("cdnGroupName") then .cdnGroupName == null else true end' <<<"${raw}" \
+            >/dev/null 2>&1 || {
+            printf 'cdnGroupName 只用于模式 1/4/5（Cloudflare 固定边缘池）；模式 2/3 没有隐藏均载组，请删除该字段\n' >&2
+            return 1
+        }
     fi
     # 字段缺失或 null 时不输出该键：无字段的旧状态保持逐字节相同的规范化结果。
     edge=$(jq -r '.cdnEdgeAddress // "" | ascii_downcase' <<<"${raw}") || return 1

@@ -527,12 +527,15 @@ ensure_zabbly_kernel() {
     fi
 }
 
-# 按 sysctl --system 的加载顺序列出候选文件：/etc/sysctl.d → /run/sysctl.d →
-# /usr/local/lib/sysctl.d → /usr/lib/sysctl.d → /lib/sysctl.d → /etc/sysctl.conf（最后应用）。
-# 本工具自己的调优文件不在候选内。
+# 按 sysctl --system 的真实加载顺序列出候选文件：systemd-sysctl 先在 /etc/sysctl.d、
+# /run/sysctl.d、/usr/local/lib/sysctl.d、/usr/lib/sysctl.d、/lib/sysctl.d 里按 basename 去重
+# （高优先级目录的同名文件遮蔽低优先级），再把剩下的文件按 basename 全局字典序加载，
+# 最后应用 /etc/sysctl.conf。先按目录串联遍历会把后一个目录里的同名文件或 basename 更早的
+# 文件误当成后加载，判定出的「最终生效值」可能是错的。
+# 本工具自己的调优文件只写 qdisc 与缓冲区、从不写拥塞控制，跳过它不改变最终生效值。
 legacy_sysctl_files() {
-    local dir file main
-    local -a dirs=()
+    local dir file base main claimed=$'\n'
+    local -a dirs=() entries=()
     if [[ -n "${LEGACY_SYSCTL_DIR_OVERRIDE+x}" ]]; then
         [[ -n "${LEGACY_SYSCTL_DIR_OVERRIDE}" ]] \
             && IFS=: read -r -a dirs <<<"${LEGACY_SYSCTL_DIR_OVERRIDE}"
@@ -543,10 +546,19 @@ legacy_sysctl_files() {
         [[ -n "${dir}" && -d "${dir}" ]] || continue
         for file in "${dir}"/*.conf; do
             [[ -f "${file}" && -r "${file}" ]] || continue
+            base=${file##*/}
+            # bash 3.2 没有关联数组：用换行分隔的名字表去重（同名文件只取高优先级目录的）。
+            [[ "${claimed}" != *$'\n'"${base}"$'\n'* ]] || continue
+            claimed+="${base}"$'\n'
             [[ "${file}" == "${TCP_SYSCTL_CONF}" ]] && continue
-            printf '%s\n' "${file}"
+            entries+=("${base}"$'\t'"${file}")
         done
     done
+    if ((${#entries[@]} > 0)); then
+        # basename 是行首字段且以制表符结尾（0x09 小于任何可打印字符），整体排序等价于
+        # 只按 basename 排序。
+        printf '%s\n' "${entries[@]}" | LC_ALL=C sort | cut -f2-
+    fi
     main=${LEGACY_SYSCTL_CONF_OVERRIDE:-/etc/sysctl.conf}
     if [[ -n "${main}" && -f "${main}" && -r "${main}" && "${main}" != "${TCP_SYSCTL_CONF}" ]]; then
         printf '%s\n' "${main}"
@@ -565,6 +577,9 @@ legacy_bbr_sysctl_conflict() {
                 key = $1
                 val = substr($0, index($0, "=") + 1)
                 gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+                # sysctl 同时接受点号键、斜杠写法（net/ipv4/...）与 "-" 前缀（写入失败不报错）。
+                sub(/^-/, "", key)
+                gsub(/\//, ".", key)
                 sub(/[[:space:]]*[#;].*$/, "", val)
                 gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
                 gsub(/^["\047]|["\047]$/, "", val)

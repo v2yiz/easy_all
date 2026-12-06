@@ -36,12 +36,7 @@ clear_profile_credentials() {
         2>/dev/null || true
 }
 
-# 订阅 Token 与聚合节点用于节点输出，不需要 Caddy 就绪。
-cdn_config_ready() {
-    cdn_validate_local_node_names || return 1
-    cdn_sync_config_tokens || return 1
-    cdn_apply_subscription_config "${SUBSCRIPTION_CONFIG:-}" >/dev/null 2>&1
-}
+# 订阅 Token 与聚合节点用于节点输出，不需要 Caddy 就绪（cdn_config_check 由 runtime-core 统一提供）。
 
 # --- 安装输入 -----------------------------------------------------------------
 

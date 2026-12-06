@@ -809,6 +809,16 @@ cdn_local_node_names() {
 cdn_validate_local_node_names() {
     local names cloud name
     names=$(cdn_local_node_names) || return 1
+    # 模式 1/4/5 会把这 6 个内置固定大厂域节点与本机节点一起写进订阅：重名会让客户端内核
+    # 因重复 proxy/outbound tag 拒绝整份配置，所以必须用与渲染同一份名单查重。
+    if cloudflare_uses_fixed_edge_pool; then
+        jq -e --argjson fixed "$(cloudflare_fixed_edge_names_json)" \
+            'all(.[]; . as $n | ($fixed | index($n)) == null)' <<<"${names}" >/dev/null || {
+            printf '本机节点名不能与 6 个内置固定大厂域节点重名（%s-Shopify 等）；请改用其他节点名\n' \
+                "${CF_NODE_PREFIX}" >&2
+            return 1
+        }
+    fi
     jq -e 'type == "array" and all(.[]; type == "string") and (length == (unique | length))' \
         <<<"${names}" >/dev/null || {
         printf '本机节点名无效或重复\n' >&2
@@ -848,20 +858,33 @@ cdn_sync_config_tokens() {
 }
 
 cdn_config_ready() {
+    cdn_config_check >/dev/null 2>&1
+}
+
+# 失败原因由 jq 与各校验器写到 stderr：需要解释的调用方（load_state、apply 前端）自行捕获，
+# 纯布尔判定路径继续用 cdn_config_ready 静默。
+# 注意：它会向当前 shell 写入 AGGREGATION_NODES / CF_EDGE_ADDRESS / CF_CDN_GROUP_NAME /
+# OWNER_TOKEN 与规范化后的 SUBSCRIPTION_CONFIG（show / subscription 只靠 load_state 派生），
+# 因此成功路径必须直接在当前 shell 调用；只有失败路径才用 $(...) 收原因（此时赋值应丢弃）。
+cdn_config_check() {
     cdn_validate_local_node_names || return 1
     cdn_sync_config_tokens || return 1
-    cdn_apply_subscription_config "${SUBSCRIPTION_CONFIG:-}" >/dev/null 2>&1
+    cdn_apply_subscription_config "${SUBSCRIPTION_CONFIG:-}"
 }
 
 cdn_require_valid_subscription() {
+    local reason
     cdn_config_ready && return 0
-    die "订阅配置无效（需 allowedTokens 与 nodes；节点仅支持 vless reality/tcp、vless tls/xhttp 与 mieru）；请先执行 sudo easy_all edit-sub 重新配置"
+    reason=$(cdn_config_check 2>&1 >/dev/null || true)
+    die "订阅配置无效：${reason:-需包含 allowedTokens 与 nodes；节点仅支持 vless reality/tcp、vless tls/xhttp 与 mieru}；请先执行 sudo easy_all edit-sub 重新配置"
 }
 
 cdn_validate_install_owner_token() {
+    local reason
     cdn_validate_local_node_names || die "本机节点名与保留组名冲突"
     cdn_config_ready && return 0
-    die "订阅配置无效：allowedTokens 需为 8-128 位 URL 安全字符的 {\"用户\":\"token\"} 字典；nodes 仅支持 vless reality/tcp、vless tls/xhttp 与 mieru"
+    reason=$(cdn_config_check 2>&1 >/dev/null || true)
+    die "订阅配置无效：${reason:-allowedTokens 需为 8-128 位 URL 安全字符的 {\"用户\":\"token\"} 字典；nodes 仅支持 vless reality/tcp、vless tls/xhttp 与 mieru}"
 }
 
 state_variables_for_installed_protocol() {
@@ -957,7 +980,7 @@ cdn_validate_state_structure() {
 }
 
 load_state() {
-    local variable protocol subscription_mode
+    local variable protocol subscription_mode subscription_reason
     [[ -f "${STATE_FILE}" ]] || die "easy_all 尚未安装"
     protocol=$(state_file_value "${STATE_FILE}" PROTOCOL || true)
     subscription_mode=$(state_file_value "${STATE_FILE}" SUBSCRIPTION_MODE || true)
@@ -978,11 +1001,15 @@ load_state() {
     [[ "${PROTOCOL:-}" == "${CDN_EXPECTED_PROTOCOL}" ]] \
         || die "状态协议不是 ${CDN_EXPECTED_PROTOCOL}；请先执行 sudo easy_all uninstall 后重新安装"
     cdn_validate_state_structure
-    # 订阅配置损坏只告警：结构状态与 usage 仍可用于安全恢复、编辑与卸载。
+    # 订阅配置损坏只告警：结构状态与 usage 仍可用于安全恢复、编辑与卸载。具体原因必须随
+    # 告警输出——5.10.x 模式 1/4/5 状态里带着安装期默认写入的 cdnEdgeAddress，5.11.0 拒绝
+    # 该字段，只报「配置损坏」会让用户找不到处置点。成功路径必须在当前 shell 跑，
+    # 否则 cdn_config_check 派生的运行态变量会随子 shell 一起消失。
     CDN_SUBSCRIPTION_CORRUPT=0
-    if ! cdn_config_ready >/dev/null 2>&1; then
+    if ! cdn_config_ready; then
+        subscription_reason=$(cdn_config_check 2>&1 >/dev/null || true)
         CDN_SUBSCRIPTION_CORRUPT=1
-        warn "状态文件中的订阅配置损坏；请执行 sudo easy_all edit-sub 重新配置"
+        warn "状态文件中的订阅配置损坏：${subscription_reason:-未知原因}；请执行 sudo easy_all edit-sub 重新配置"
     fi
 }
 

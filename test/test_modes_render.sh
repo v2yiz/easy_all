@@ -490,6 +490,9 @@ assert_contains "模式 5 Mihomo 含 6 个固定大厂域" "${m5_subs}/out/mihom
     'server: "shops.myshopify.com"'
 assert_not_contains "模式 5 Mihomo 不平铺单 CDN 节点" "${m5_subs}/out/mihomo.yaml" \
     'edge9.cloudflare.182682.xyz'
+# 上一条只排除了旧优选域；「不平铺单 CDN 主节点」要看连接地址本身是否出现。
+assert_not_contains "模式 5 Mihomo 不含单 CDN 节点的连接地址" "${m5_subs}/out/mihomo.yaml" \
+    'server: "cf.example.com"'
 assert_equal "模式 5 iOS 变体不含嗅探段" "0" \
     "$(grep -c '^sniffer:' "${m5_subs}/out/mihomo-ios.yaml" || true)"
 for artifact in "${m5_subs}"/out/*; do
@@ -550,6 +553,9 @@ assert_contains "模式 1 Mihomo 含 6 个固定大厂域" "${m1_subs}/out/mihom
     'server: "shops.myshopify.com"'
 assert_not_contains "模式 1 Mihomo 不平铺单 CDN 节点" "${m1_subs}/out/mihomo.yaml" \
     'edge9.cloudflare.182682.xyz'
+# 同模式 5：真正验证的是连接地址不再指向节点域名。
+assert_not_contains "模式 1 Mihomo 不含单 CDN 节点的连接地址" "${m1_subs}/out/mihomo.yaml" \
+    'server: "cf.example.com"'
 
 # --- cdnEdgeAddress 只服务模式 2/3：模式 1/4/5 出现该字段直接拒绝 --------------
 pool_edge='{"allowedTokens":{"owner":"token-abcdefgh"},"nodes":[],"cdnEdgeAddress":"edge9.cloudflare.182682.xyz"}'
@@ -572,6 +578,124 @@ pool_reject=$(
 ) && fail "模式 1 必须拒绝 cdnEdgeAddress"
 [[ "${pool_reject}" == *cdnEdgeAddress* ]] || fail "模式 1 拒绝 cdnEdgeAddress 时应点名该字段：${pool_reject}"
 [[ "${pool_reject}" == *请删除该字段* ]] || fail "模式 1 拒绝 cdnEdgeAddress 时应给出处置建议：${pool_reject}"
+
+# --- cdnGroupName 只服务模式 1/4/5：CloudFront（2/3）出现该字段同样直接拒绝 --------------
+cf_group_reject_dir="${TMP_DIR}/cf-group-reject"
+mkdir -p "${cf_group_reject_dir}/runtime"
+cf_group_reject=$(
+    export RUNTIME_TMP="${cf_group_reject_dir}/runtime"
+    export EASY_ALL_STATE_DIR_OVERRIDE="${cf_group_reject_dir}/state"
+    export EASY_ALL_CERT_DIR_OVERRIDE="${cf_group_reject_dir}/certs"
+    export EASY_ALL_SUBSCRIPTION_DIR_OVERRIDE="${cf_group_reject_dir}/subs"
+    source "${ROOT_DIR}/profiles/cloudfront.sh"
+    CF_ZONE=example.com
+    DIRECT_DOMAIN=direct.example.com
+    DIRECT_NODE_NAME="🇺🇸Reality"
+    CF_ORIGIN_DOMAIN=origin.example.com
+    CF_NODE_DOMAIN=cf.example.com
+    CF_NODE_PREFIX="🇺🇸AWS"
+    VLESS_UUID=11111111-2222-4333-8444-555555555555
+    VLESS_PATH=/vless-0123456789ab
+    SUBSCRIPTION_MODE=deploy
+    cdn_derive_runtime_fields
+    SUBSCRIPTION_CONFIG='{"allowedTokens":{"owner":"token-abcdefgh"},"nodes":[]}'
+    cdn_apply_subscription_config '{"allowedTokens":{"owner":"token-abcdefgh"},"nodes":[],"cdnGroupName":"CustomGroup"}' 2>&1 || true
+    printf 'PERSISTED=%s\n' "${SUBSCRIPTION_CONFIG}"
+) || true
+[[ "${cf_group_reject}" == *cdnGroupName* ]] || fail "模式 2 拒绝 cdnGroupName 时应点名该字段：${cf_group_reject}"
+[[ "${cf_group_reject}" == *请删除该字段* ]] || fail "模式 2 拒绝 cdnGroupName 时应给出处置建议：${cf_group_reject}"
+[[ "${cf_group_reject}" == *'PERSISTED={"allowedTokens":{"owner":"token-abcdefgh"},"nodes":[]}'* ]] \
+    || fail "模式 2 不得把 cdnGroupName 静默写进 SUBSCRIPTION_CONFIG：${cf_group_reject}"
+
+# --- apply 前端必须回显具体原因：5.10.x 模式 1/4/5 状态里带着安装期默认写入的 cdnEdgeAddress ---
+legacy_reason_dir="${TMP_DIR}/legacy-edge-reason"
+mkdir -p "${legacy_reason_dir}/runtime"
+legacy_reason=$(
+    export RUNTIME_TMP="${legacy_reason_dir}/runtime"
+    export EASY_ALL_STATE_DIR_OVERRIDE="${legacy_reason_dir}/state"
+    export EASY_ALL_CERT_DIR_OVERRIDE="${legacy_reason_dir}/certs"
+    export EASY_ALL_SUBSCRIPTION_DIR_OVERRIDE="${legacy_reason_dir}/subs"
+    source "${ROOT_DIR}/profiles/reality-cloudflare.sh"
+    CF_ZONE=example.com
+    DIRECT_DOMAIN=direct.example.com
+    DIRECT_NODE_NAME="🇺🇸直连"
+    CF_NODE_DOMAIN=cf.example.com
+    CF_NODE_PREFIX="🇺🇸CF"
+    VLESS_UUID=11111111-2222-4333-8444-555555555555
+    VLESS_PATH=/vless-0123456789ab
+    SUBSCRIPTION_MODE=deploy
+    cdn_derive_runtime_fields
+    ALLOWED_TOKENS='{"owner":"token-abcdefgh"}'
+    SUBSCRIPTION_CONFIG='{"allowedTokens":{"owner":"token-abcdefgh"},"nodes":[],"cdnEdgeAddress":"abc1234567.cloudflare.182682.xyz"}'
+    cdn_require_valid_subscription 2>&1
+) || true
+printf '%s\n' "${legacy_reason}" >"${legacy_reason_dir}/out.txt"
+assert_contains "apply 前端必须回显具体原因" "${legacy_reason_dir}/out.txt" 'cdnEdgeAddress'
+assert_contains "apply 前端回显原因时给出处置建议" "${legacy_reason_dir}/out.txt" '请删除该字段'
+
+# --- 成功路径必须在当前 shell 派生运行态变量（show / subscription 只跑 load_state，不再渲染）----
+# 捕获失败原因的子 shell 只能在失败路径上用：成功路径落到子 shell 会把
+# AGGREGATION_NODES / CF_EDGE_ADDRESS / CF_CDN_GROUP_NAME / OWNER_TOKEN 一起丢掉。
+state_persist_dir="${TMP_DIR}/state-persist"
+mkdir -p "${state_persist_dir}/runtime"
+state_persist=$(
+    export RUNTIME_TMP="${state_persist_dir}/runtime"
+    export EASY_ALL_STATE_DIR_OVERRIDE="${state_persist_dir}/state"
+    export EASY_ALL_CERT_DIR_OVERRIDE="${state_persist_dir}/certs"
+    export EASY_ALL_SUBSCRIPTION_DIR_OVERRIDE="${state_persist_dir}/subs"
+    source "${ROOT_DIR}/profiles/reality-cloudflare.sh"
+    CF_ZONE=example.com
+    DIRECT_DOMAIN=direct.example.com
+    DIRECT_NODE_NAME="🇺🇸直连"
+    CF_NODE_DOMAIN=cf.example.com
+    CF_NODE_PREFIX="🇺🇸CF"
+    VLESS_UUID=11111111-2222-4333-8444-555555555555
+    VLESS_PATH=/vless-0123456789ab
+    SUBSCRIPTION_MODE=deploy
+    cdn_derive_runtime_fields
+    ALLOWED_TOKENS='{"owner":"token-abcdefgh"}'
+    SUBSCRIPTION_CONFIG='{"allowedTokens":{"owner":"token-abcdefgh"},"nodes":[],"cdnGroupName":"自定义均载"}'
+    cdn_require_valid_subscription
+    printf 'GROUP=%s\n' "${CF_CDN_GROUP_NAME:-<UNSET>}"
+    printf 'AGG=%s\n' "${AGGREGATION_NODES:-<UNSET>}"
+    printf 'OWNER=%s\n' "${OWNER_TOKEN:-<UNSET>}"
+    printf 'EDGE=%s\n' "${CF_EDGE_ADDRESS-<UNSET>}"
+) || fail "合法订阅配置必须通过 cdn_require_valid_subscription"
+[[ "${state_persist}" == *'GROUP=自定义均载'* ]] \
+    || fail "cdn_require_valid_subscription 成功后 CF_CDN_GROUP_NAME 必须留在当前 shell：${state_persist}"
+[[ "${state_persist}" == *'AGG=[]'* ]] \
+    || fail "cdn_require_valid_subscription 成功后 AGGREGATION_NODES 必须留在当前 shell：${state_persist}"
+[[ "${state_persist}" == *'OWNER=token-abcdefgh'* ]] \
+    || fail "cdn_require_valid_subscription 成功后 OWNER_TOKEN 必须留在当前 shell：${state_persist}"
+[[ "${state_persist}" == *'EDGE='* && "${state_persist}" != *'EDGE=<UNSET>'* ]] \
+    || fail "cdn_require_valid_subscription 成功后 CF_EDGE_ADDRESS 必须已赋值：${state_persist}"
+
+# 模式 2/3：show 读的是 load_state 派生的 CF_EDGE_ADDRESS（不再跑渲染），值丢了链接会退回节点域名。
+cf_edge_persist_dir="${TMP_DIR}/cf-edge-persist"
+mkdir -p "${cf_edge_persist_dir}/runtime"
+cf_edge_persist=$(
+    export RUNTIME_TMP="${cf_edge_persist_dir}/runtime"
+    export EASY_ALL_STATE_DIR_OVERRIDE="${cf_edge_persist_dir}/state"
+    export EASY_ALL_CERT_DIR_OVERRIDE="${cf_edge_persist_dir}/certs"
+    export EASY_ALL_SUBSCRIPTION_DIR_OVERRIDE="${cf_edge_persist_dir}/subs"
+    source "${ROOT_DIR}/profiles/cloudfront.sh"
+    CF_ZONE=example.com
+    DIRECT_DOMAIN=direct.example.com
+    DIRECT_NODE_NAME="🇺🇸Reality"
+    CF_ORIGIN_DOMAIN=origin.example.com
+    CF_NODE_DOMAIN=cf.example.com
+    CF_NODE_PREFIX="🇺🇸AWS"
+    VLESS_UUID=11111111-2222-4333-8444-555555555555
+    VLESS_PATH=/vless-0123456789ab
+    SUBSCRIPTION_MODE=deploy
+    cdn_derive_runtime_fields
+    ALLOWED_TOKENS='{"owner":"token-abcdefgh"}'
+    SUBSCRIPTION_CONFIG='{"allowedTokens":{"owner":"token-abcdefgh"},"nodes":[],"cdnEdgeAddress":"m3q8a1w7zr.cloudfront.182682.xyz"}'
+    cdn_require_valid_subscription
+    printf 'EDGE=%s\n' "${CF_EDGE_ADDRESS:-<UNSET>}"
+) || fail "模式 2 合法订阅配置必须通过 cdn_require_valid_subscription"
+[[ "${cf_edge_persist}" == *'EDGE=m3q8a1w7zr.cloudfront.182682.xyz'* ]] \
+    || fail "模式 2 成功后 CF_EDGE_ADDRESS 必须留在当前 shell：${cf_edge_persist}"
 
 # --- 全四模式公共反指纹断言（WP1） -------------------------------------------
 for mode_out in cloudfront cloudflare reality-cloudfront reality-cloudflare \
@@ -648,6 +772,15 @@ mkdir -p "${m4_group_dir}/runtime" "${m4_group_dir}/out"
         && fail "模式 4 cdnGroupName 与直连节点重名必须被拒绝"
     cdn_apply_subscription_config '{"allowedTokens":{"owner":"token-abcdefgh"},"nodes":[],"cdnGroupName":"橙云均载"}' \
         || fail "模式 4 合法 cdnGroupName 应通过"
+    # 本机直连节点名不得与内置固定大厂域节点同形：两者会同时写进 mihomo proxies 与
+    # sing-box outbounds，重名 tag 会让客户端内核拒绝整份配置。
+    DIRECT_NODE_NAME="🇺🇸CF-Shopify"
+    cdn_validate_local_node_names >/dev/null 2>&1 \
+        && fail "模式 4 直连节点名与内置大厂边缘节点重名必须被拒绝"
+    cdn_config_ready >/dev/null 2>&1 \
+        && fail "模式 4 重名时订阅配置不得判定为可用"
+    DIRECT_NODE_NAME="🇺🇸直连"
+    cdn_validate_local_node_names >/dev/null 2>&1 || fail "模式 4 正常节点名应通过"
     render_singbox_subscription_files "${m4_group_dir}/out"
 ) || fail "模式 4 cdnGroupName 测试失败"
 assert_equal "模式 4 sing-box urltest 组采用 cdnGroupName" '"橙云均载"' \
@@ -656,11 +789,12 @@ assert_equal "模式 4 sing-box urltest 组采用 cdnGroupName" '"橙云均载"'
 # 2. legacy_bbr_sysctl_conflict：按 sysctl --system 的顺序取最终生效值，只报真正的冲突。
 bbr_dir="${TMP_DIR}/legacy-bbr"
 mkdir -p "${bbr_dir}/sysctl.d"
-bbr_warn() { # stdout 为告警内容；空表示无冲突
+bbr_warn() { # stdout 为告警内容；空表示无冲突。$1=sysctl.d 目录（多目录用 : 分隔）$2=本工具配置文件
+    local dirs=${1:-"${bbr_dir}/sysctl.d"} conf=${2:-"${bbr_dir}/sysctl.d/99-easy_all-tcp.conf"}
     STATE_DIR="${bbr_dir}/state" \
     LEGACY_SYSCTL_CONF_OVERRIDE="${bbr_dir}/sysctl.conf" \
-    LEGACY_SYSCTL_DIR_OVERRIDE="${bbr_dir}/sysctl.d" \
-    TCP_SYSCTL_CONF_OVERRIDE="${bbr_dir}/sysctl.d/99-easy_all-tcp.conf" \
+    LEGACY_SYSCTL_DIR_OVERRIDE="${dirs}" \
+    TCP_SYSCTL_CONF_OVERRIDE="${conf}" \
         bash -c '
             set -Eeuo pipefail
             source "$1/lib/log.sh"
@@ -701,6 +835,37 @@ bbr_reset
 printf 'net.ipv4.tcp_congestion_control=bbr\n' >"${bbr_dir}/sysctl.d/20-legacy.conf"
 bbr_out=$(bbr_warn) || fail "legacy BBR 检测执行失败"
 [[ "${bbr_out}" == *"20-legacy.conf"* ]] || fail "sysctl.d 中的最终 bbr 必须告警：${bbr_out}"
+
+# 2e. sysctl --system 先跨目录按 basename 去重、再按 basename 全局排序，不是按目录串联加载：
+# /usr/lib 的 50-default.conf 先于 /etc 的 99-zz-bbr.conf，最终值仍是 bbr，必须告警。
+bbr_multi="${bbr_dir}/multi"
+rm -rf "${bbr_multi}"
+mkdir -p "${bbr_multi}/etc" "${bbr_multi}/usr-lib"
+bbr_multi_dirs="${bbr_multi}/etc:${bbr_multi}/usr-lib"
+bbr_multi_conf="${bbr_multi}/etc/99-easy_all-tcp.conf"
+printf 'net.ipv4.tcp_congestion_control = skyline_cc\n' >"${bbr_multi_conf}"
+printf 'net.ipv4.tcp_congestion_control = cubic\n' >"${bbr_multi}/usr-lib/50-default.conf"
+printf 'net.ipv4.tcp_congestion_control = bbr\n' >"${bbr_multi}/etc/99-zz-bbr.conf"
+bbr_out=$(bbr_warn "${bbr_multi_dirs}" "${bbr_multi_conf}") || fail "legacy BBR 检测执行失败"
+[[ "${bbr_out}" == *"99-zz-bbr.conf"* ]] \
+    || fail "basename 排序上更晚的 sysctl.d 文件必须告警：${bbr_out}"
+# 同名文件只取高优先级目录（/etc 的 cubic 遮蔽 /usr/lib 的 bbr）→ 不得告警。
+rm -f "${bbr_multi}/etc/99-zz-bbr.conf"
+printf 'net.ipv4.tcp_congestion_control = bbr\n' >"${bbr_multi}/usr-lib/50-x.conf"
+printf 'net.ipv4.tcp_congestion_control = cubic\n' >"${bbr_multi}/etc/50-x.conf"
+bbr_out=$(bbr_warn "${bbr_multi_dirs}" "${bbr_multi_conf}") || fail "legacy BBR 检测执行失败"
+[[ -z "${bbr_out}" ]] || fail "被高优先级同名文件遮蔽的 bbr 不得告警：${bbr_out}"
+rm -rf "${bbr_multi}"
+
+# 2f. sysctl 同时接受斜杠键名与 "-" 前缀（写入失败不报错）：两者都命中拥塞控制键。
+bbr_reset
+printf 'net/ipv4/tcp_congestion_control = bbr\n' >"${bbr_dir}/sysctl.d/30-slash.conf"
+bbr_out=$(bbr_warn) || fail "legacy BBR 检测执行失败"
+[[ "${bbr_out}" == *"30-slash.conf"* ]] || fail "斜杠写法的 bbr 必须告警：${bbr_out}"
+bbr_reset
+printf -- '-net.ipv4.tcp_congestion_control = bbr\n' >"${bbr_dir}/sysctl.conf"
+bbr_out=$(bbr_warn) || fail "legacy BBR 检测执行失败"
+[[ "${bbr_out}" == *"${bbr_dir}/sysctl.conf"* ]] || fail "前导 - 的 bbr 必须告警：${bbr_out}"
 
 # 3. edit-sub 本地节点名更新与统一校验
 for mode_lib in lib/cloudflare-mode.sh lib/reality-cloudflare-mode.sh lib/cloudfront-mode.sh; do

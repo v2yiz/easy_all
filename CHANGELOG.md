@@ -1,3 +1,22 @@
+## 5.11.1 更新说明（2026-12-06）
+
+### 5.11.0 审计修正
+
+- **本机节点名与 6 个内置固定大厂域节点重名直接拒绝**（`lib/runtime-core.sh`、`test/test_modes_render.sh`）：
+  - `cdn_validate_local_node_names` 在模式 1/4/5 下把 `cloudflare_fixed_edge_names_json` 纳入查重（install / `edit-sub` / `apply` / `load_state` 同一入口）：重名会让 mihomo `proxies` 与 sing-box `outbounds` 出现重复 tag，客户端内核会拒绝整份配置。合成节点名不额外限制长度（客户端不限制 tag 长度，避免给存量安装制造新的阻断）。
+- **CloudFront（模式 2/3）对称拒绝 `cdnGroupName`**（`lib/local-aggregation.sh`、`test/test_modes_render.sh`、`docs/`）：
+  - `normalize_subscription_config` 补 `else` 分支：模式 2/3 没有隐藏均载组，出现该字段直接拒绝并提示删除，不再静默持久化一个不生效的字段。
+- **遗留 BBR sysctl 冲突检测按 `sysctl --system` 真实语义重算**（`lib/tcp-tuning.sh`、`test/test_modes_render.sh`）：
+  - 先在 5 个 `sysctl.d` 目录按 basename 去重（高优先级目录遮蔽同名文件），再按 basename 全局字典序加载，最后应用 `/etc/sysctl.conf`；同时把 `net/ipv4/...` 斜杠键名与前导 `-` 归一化为点号键。此前的按目录串联遍历会漏报「basename 更晚的文件」，并可能点名错的最终生效文件。
+- **订阅配置损坏不再只报「配置损坏」**（`lib/runtime-core.sh`、`lib/reality-cloudflare-mode.sh`、`test/test_state_gate.sh`）：
+  - 拆出 `cdn_config_check`（会向当前 shell 写 `AGGREGATION_NODES` / `CF_EDGE_ADDRESS` / `CF_CDN_GROUP_NAME` / `OWNER_TOKEN`）：`load_state` 只告警但带上具体原因，`apply` / `apply-cloud` 直接拒绝并回显同一原因；成功路径仍在当前 shell 执行，避免 `show` / `subscription` 丢失派生变量。
+  - 5.10.x 模式 1/4/5 的存量状态带着安装期默认写入的 `cdnEdgeAddress`，升级后执行一次 `sudo easy_all edit-sub` 删除即可（`docs/operations-guide.md`）。
+- **测试与文档校准**（`test/`、`docs/`）：
+  - 模式 1/5 Mihomo 补 `server: "cf.example.com"` 反向断言；新增固定大厂域重名、`cdnGroupName` 模式拒绝、sysctl 跨目录排序与键名写法、`load_state` 正/负路径变量持久化的回归用例。
+  - `docs/technical-reference.md` 注明 `templates/singbox.json` 与 `templates/mihomo.yaml` 尾部 Telegram / `geoip-cn` 的次序差异（IP 段不重叠、分流等价），并说明 `cdnGroupName` 在模式 2/3 被拒绝、本机节点名不得与固定大厂域节点同名。
+
+---
+
 ## 5.11.0 更新说明（2026-12-06）
 
 ### Cloudflare 固定大厂域均载池、模板精简与 CloudFront 回调
