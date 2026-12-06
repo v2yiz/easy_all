@@ -180,6 +180,7 @@ if [[ "${EASY_ALL_CADDY_CORE_LOADED:-0}" != "1" ]]; then
             printf 'Restart=on-failure\n'
             printf 'RestartSec=10s\n'
             printf 'TimeoutStartSec=30s\n'
+            printf 'TimeoutStopSec=15s\n'
             printf 'LimitNOFILE=1048576\n'
             printf '\n[Install]\n'
             printf 'WantedBy=multi-user.target\n'

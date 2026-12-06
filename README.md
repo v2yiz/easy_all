@@ -1,6 +1,6 @@
 # easy_all
 
-当前版本：[5.11.0](CHANGELOG.md#5110-更新说明2026-12-06)
+当前版本：[5.11.2](CHANGELOG.md#5112-更新说明2026-12-06)
 
 `easy_all` 是专为全新 **Debian 12/13 及 Ubuntu 22.04/24.04/26.04 LTS**（amd64 / arm64）设计的单节点代理一键安装工具。通过交互引导一键部署节点核心（sing-box / Xray）、Caddy 订阅分发、UFW 防火墙、Fail2ban 与 Skyline Speeder TCP 加速（基于 Zabbly 6.12+ LTS 内核）。
 
@@ -86,7 +86,7 @@ $\textcolor{red}{\textbf{线路好+无可用信用卡，选模式 5(纯Xray)}}$<
 登录 VPS 执行安装命令：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/v2yiz/easy_all/main/bootstrap.sh) install
+bash -c 'bash <(curl -fsSL https://raw.githubusercontent.com/v2yiz/easy_all/main/bootstrap.sh) install'
 ```
 
 按交互提示完成配置：

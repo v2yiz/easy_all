@@ -669,7 +669,7 @@ rollback_fresh_install() {
         return 1
     fi
     cdn_print_cloud_inventory
-    warn "本次已创建的 Cloudflare DNS/Origin CA 按设计保留；easy_all 命令已随回滚移除，确认不再使用后可执行 bash <(curl -fsSL https://raw.githubusercontent.com/v2yiz/easy_all/main/bootstrap.sh) purge-cloud --domain <域名>，或直接在 Cloudflare 控制台清理"
+    warn "本次已创建的 Cloudflare DNS/Origin CA 按设计保留；easy_all 命令已随回滚移除，确认不再使用后可执行 bash -c 'bash <(curl -fsSL https://raw.githubusercontent.com/v2yiz/easy_all/main/bootstrap.sh) purge-cloud --domain <域名>'，或直接在 Cloudflare 控制台清理"
 }
 
 install_all() {

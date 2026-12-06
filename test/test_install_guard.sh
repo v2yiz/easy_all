@@ -3673,6 +3673,25 @@ assert_equal "跨进程续装复用同一 Reality short_id" "0123456789abcdef" \
 assert_equal "跨进程续装不得重新生成 keypair" "0" \
     "$(uninstall_entry_value "${reuse_phase2}" GENERATE_CALLS)"
 
+# 44. 全仓 bootstrap.sh 远程命令形态一致性守卫：
+# 必须统一为 `bash -c 'bash <(curl -fsSL https://raw.githubusercontent.com/v2yiz/easy_all/main/bootstrap.sh) ...'`，
+# 不得硬编码 `sudo bash -c`（精简 root-only 镜像无 sudo），也不得使用裸 `bash <(curl`（dash/sh 报错）。
+bootstrap_matches=$(grep -rnF "https://raw.githubusercontent.com/v2yiz/easy_all/main/bootstrap.sh" \
+    "${ROOT_DIR}/README.md" "${ROOT_DIR}/docs" "${ROOT_DIR}/easy_all" "${ROOT_DIR}/lib" || true)
+bootstrap_match_count=0
+while IFS= read -r bootstrap_line; do
+    [[ -n "${bootstrap_line}" ]] || continue
+    bootstrap_match_count=$((bootstrap_match_count + 1))
+    assert_contains "bootstrap 远程命令必须包裹在 bash -c 中 (${bootstrap_line%%:*})" \
+        "${bootstrap_line}" \
+        "bash -c 'bash <(curl -fsSL https://raw.githubusercontent.com/v2yiz/easy_all/main/bootstrap.sh)"
+    assert_not_contains "bootstrap 远程命令不得硬编码 sudo (${bootstrap_line%%:*})" \
+        "${bootstrap_line}" "sudo bash -c"
+done <<<"${bootstrap_matches}"
+(( bootstrap_match_count >= 8 )) \
+    || fail "全仓 bootstrap.sh 远程命令命中数异常：${bootstrap_match_count}（期望至少 8 处）"
+TESTS_ASSERTED=$((TESTS_ASSERTED + 1))
+
 # A32：文件尾汇总本轮未验证的用例，避免「skip 静默消失」。
 if ((${#SKIPPED_ITEMS[@]} > 0)); then
     printf '未验证项（%s 条）：\n' "${#SKIPPED_ITEMS[@]}"

@@ -557,15 +557,16 @@ tcp_port_owner() {
 }
 
 residue_recovery_hint() {
-    # 不要在 sudo 后接 <(...)：sudo 会关闭额外 fd，提权后的 bash 打不开 /dev/fd/NN。
-    # bootstrap.sh 自己会按需 sudo，所以直接 bash <(...) 即可。
-    local bootstrap='bash <(curl -fsSL https://raw.githubusercontent.com/v2yiz/easy_all/main/bootstrap.sh)'
+    # 用 bash -c '...' 包裹进程替换，避免外层交互 shell 为 dash/sh 时 `<(...)` 语法报错；
+    # 不在最外层硬编码 sudo：精简 root-only 镜像尚未安装 sudo（会报 command not found），
+    # 非 root 用户由 bootstrap.sh 内部自动提权。
+    local bootstrap_cleanup="bash -c 'bash <(curl -fsSL https://raw.githubusercontent.com/v2yiz/easy_all/main/bootstrap.sh) cleanup-partial'"
     if [[ -f "$(install_progress_file)" ]]; then
         printf '%s\n' \
             '请先清理上次未完成安装的残留后重试：' \
             '  sudo easy_all cleanup-partial' \
             '命令尚未注册时（上次中断早于注册命令）：' \
-            "  ${bootstrap} cleanup-partial"
+            "  ${bootstrap_cleanup}"
     else
         printf '%s\n' \
             '这些残留没有安装进度标记，无法自动判断模式，请人工核对后清理：' \

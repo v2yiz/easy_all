@@ -128,6 +128,7 @@ for body_proto in cloudfront cloudflare reality-cloudflare; do
     esac
     assert_contains "${body_proto}: 管理套接字" "${body}" "admin unix/${CADDY_ADMIN_SOCKET}"
     assert_contains "${body_proto}: 关闭自动 HTTPS" "${body}" "auto_https off"
+    assert_contains "${body_proto}: 限制优雅退场上限" "${body}" "grace_period 5s"
     assert_contains "${body_proto}: 只提供 h1/h2" "${body}" "protocols h1 h2"
     assert_contains "${body_proto}: 关闭读体流空闲超时" "${body}" "read_body_idle -1s"
     assert_contains "${body_proto}: 关闭写流空闲超时" "${body}" "write_idle -1s"
@@ -944,6 +945,9 @@ export CADDY_BIN_ABSENT="${TMP_DIR}/absent/caddy"
     tampered_no_server="${TMP_DIR}/tampered-no-server"
     sed '/header -Server/d' "${ready_file}" >"${tampered_no_server}"
     validate_caddy_config "${tampered_no_server}" >/dev/null 2>&1 && exit 1
+    tampered_no_grace="${TMP_DIR}/tampered-no-grace"
+    sed '/grace_period 5s/d' "${ready_file}" >"${tampered_no_grace}"
+    validate_caddy_config "${tampered_no_grace}" >/dev/null 2>&1 && exit 1
     tampered_no_read_idle="${TMP_DIR}/tampered-no-read-idle"
     sed '/read_body_idle -1s/d' "${ready_file}" >"${tampered_no_read_idle}"
     validate_caddy_config "${tampered_no_read_idle}" >/dev/null 2>&1 && exit 1
@@ -1054,6 +1058,8 @@ assert_contains "运行目录权限" "${unit}" "RuntimeDirectoryMode=0700"
 assert_contains "启动参数" "${unit}" \
     "ExecStart=${CADDY_BIN} run --config ${CADDY_CONFIG} --adapter caddyfile"
 assert_contains "失败重启" "${unit}" "Restart=on-failure"
+assert_contains "启动超时" "${unit}" "TimeoutStartSec=30s"
+assert_contains "停止超时" "${unit}" "TimeoutStopSec=15s"
 assert_equal "安装单元不启停服务" "" "$(<"${SYSTEMCTL_LOG}")"
 
 # --- 重载：只用管理套接字，不改动服务 ---------------------------------------

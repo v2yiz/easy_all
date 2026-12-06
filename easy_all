@@ -174,7 +174,7 @@ launcher_marker_schema_gate() {
 cleanup_partial_install_command() {
     local progress_file mode stage started_at chain answer module
     local snapshot_before snapshot_after marker_schema
-    local bootstrap='bash <(curl -fsSL https://raw.githubusercontent.com/v2yiz/easy_all/main/bootstrap.sh)'
+    local bootstrap_purge="bash -c 'bash <(curl -fsSL https://raw.githubusercontent.com/v2yiz/easy_all/main/bootstrap.sh) purge-cloud'"
     while (($# > 0)); do
         case "$1" in
         -h | --help)
@@ -229,7 +229,7 @@ cleanup_partial_install_command() {
     fi
     cleanup_partial_install
     # 清理会删掉 easy_all 命令本身，下一步只能用 bootstrap 入口。
-    success "本机残留已清理完成；如安装期已创建云端资源，需要时用 ${bootstrap} purge-cloud 清理"
+    success "本机残留已清理完成；如安装期已创建云端资源，需要时用 ${bootstrap_purge} 清理"
 }
 
 choose_install_mode() {

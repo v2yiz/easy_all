@@ -1,3 +1,17 @@
+## 5.11.2 更新说明（2026-12-06）
+
+### 稳定性修复与命令统一
+
+- **为 Caddy 增加优雅退出上限与 systemd 停机超时，消除长连接阻塞关闭与热重载**（`lib/caddy-runtime.sh`、`lib/caddy-core.sh`、`test/test_caddy_render.sh`、`docs/technical-reference.md`）：
+  - Caddy 全局块新增 `grace_period 5s`（默认 `0` 为无限等待）：在 `read_body_idle -1s` / `write_idle -1s` 关闭空闲超时后，活跃 XHTTP / WebSocket 长流会导致 `caddy reload` 与 `SIGTERM` 无限等待排空；设置 `5s` 后旧实例按上限排空，同时不打断几十 KB 订阅文件下载。
+  - `easy_all-caddy.service` 新增 `TimeoutStopSec=15s`（高于 `grace_period 5s`，低于 systemd 默认 `90s`），作为进程无响应时的硬兜底，避免卸载或重启长时间卡死。
+  - **存量节点升级说明**：已有安装升级后需先执行一次 `sudo easy_all apply` 将 `grace_period 5s` 与 `TimeoutStopSec=15s` 写入运行配置与 systemd unit，再运行 `verify-live.sh` 等验收脚本。
+- **统一全仓 `bootstrap.sh` 远程调用形态并移除硬编码 `sudo`**（`README.md`、`docs/operations-guide.md`、`easy_all`、`lib/profile-common.sh`、`lib/cloudflare-mode.sh`、`lib/cloudfront-mode.sh`、`lib/reality-cloudflare-mode.sh`、`test/test_install_guard.sh`）：
+  - 全部 8 处远程安装、修复与云端清理命令统一为 `bash -c 'bash <(curl -fsSL https://raw.githubusercontent.com/v2yiz/easy_all/main/bootstrap.sh) <子命令>'`：外层 `bash -c` 避免非 bash shell（`dash`/`sh`）下 `<(...)` 语法报错；去掉硬编码 `sudo`，避免精简 root-only 镜像在安装依赖前报 `sudo: command not found`（非 root 用户仍由 `bootstrap.sh` 内部自动 `sudo` 提权）。
+  - `test/test_install_guard.sh` 新增全仓一致性守卫，防止文档与脚本中的远程引导命令再次漂移。
+
+---
+
 ## 5.11.1 更新说明（2026-12-06）
 
 ### 5.11.0 审计修正
